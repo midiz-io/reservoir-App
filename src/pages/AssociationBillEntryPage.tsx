@@ -18,6 +18,9 @@ import { BillInvoice } from '@/components/data-entry/BillInvoice';
 import { TagNumberInput } from '@/components/bills/TagNumberInput';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { usePriceCatalog } from '@/hooks/usePriceCatalog';
+import { useLocations } from '@/hooks/useLocations';
+import { useCanAccessBillEntry } from '@/hooks/useFieldOfficerBillAccess';
+import { buildCleanGradingOptions, findCatalogPriceItem, normalizeGradingName } from '@/lib/gradingUtils';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from '@/components/ui/dialog';
 
 type LineItem = {
@@ -26,14 +29,6 @@ type LineItem = {
   pieces: string;
   unit_price: string;
 };
-
-const GRADING_OPTIONS = [
-  '250 Up',
-  '250 Below',
-  'Grade B',
-  'Gal Isso',
-  'Live Freshwater Prawn'
-];
 
 function toNumber(value: string): number {
   const v = Number(value);
@@ -105,8 +100,10 @@ const compressAndUploadImage = (file: File): Promise<string> => {
 
 export default function AssociationBillEntryPage() {
   const { user, userRole } = useAuth();
+  const { canAccessBillEntry } = useCanAccessBillEntry();
   const { data: employees, isLoading: employeesLoading } = useEmployees();
   const { data: reservoirs, isLoading: reservoirsLoading } = useReservoirs();
+  const { data: locations } = useLocations();
   const createBill = useCreateAssociationBill();
   const updateBill = useUpdateAssociationBill();
   const { data: myBills, isLoading: myBillsLoading } = useAssociationBills();
@@ -180,11 +177,22 @@ export default function AssociationBillEntryPage() {
   const [historyDateFilter, setHistoryDateFilter] = useState('');
   const [historySearchFilter, setHistorySearchFilter] = useState('');
 
-  // Auto-detect and auto-fill details for Fisheries Association logins
+  // Auto-detect and auto-fill details for Fisheries Association AND Field Officer logins
   useEffect(() => {
     if (isEditing) return; // Do not auto-fill if we are editing an existing bill
-    if (userRole !== 'fisheries_association') return; // Only for fisheries association users
-    if (!employees || !reservoirs || !suppliers) return; // Wait for data to load
+    if (!employees || !reservoirs) return;
+
+    // Auto-select logged-in Field Officer (employee role) during temporary bill entry training
+    if (userRole === 'employee') {
+      const ownEmp = employees.find(e => e.user_id === user?.id);
+      if (ownEmp && !fieldOfficerId) {
+        setFieldOfficerId(ownEmp.id);
+        setPurchaserName(ownEmp.full_name);
+      }
+      return;
+    }
+
+    if (userRole !== 'fisheries_association' || !suppliers) return; // Only for fisheries association users
 
     // 1. Find logged-in user's employee record
     const assocEmp = employees.find(e => e.user_id === user?.id);
@@ -298,11 +306,42 @@ export default function AssociationBillEntryPage() {
   }, [reservoirs, selectedEmployee]);
 
   const fieldOfficerOptions = useMemo(() => {
-    return (employees || []).map(e => ({
-      label: e.full_name,
-      value: e.id
-    }));
-  }, [employees]);
+    const list = (employees || []).filter(e => e.status !== 'inactive');
+    const nameCounts = new Map<string, number>();
+    list.forEach(e => {
+      const key = (e.full_name || '').trim().toLowerCase();
+      nameCounts.set(key, (nameCounts.get(key) || 0) + 1);
+    });
+
+    const locMap = new Map<string, string>();
+    (locations || []).forEach(l => locMap.set(l.id, l.name));
+
+    return list.map(e => {
+      const key = (e.full_name || '').trim().toLowerCase();
+      const isDuplicate = (nameCounts.get(key) || 0) > 1;
+      if (!isDuplicate) {
+        return { label: e.full_name, value: e.id };
+      }
+
+      // Disambiguate duplicate names by showing assigned centers/reservoirs count (read-only hint)
+      const locNames = (e.assigned_locations || [])
+        .map(id => locMap.get(id))
+        .filter(Boolean);
+      const resCount = Array.isArray(reservoirs) && e.assigned_locations?.length
+        ? reservoirs.filter(r => r.location_id && e.assigned_locations?.includes(r.location_id)).length
+        : (e.assigned_reservoirs?.length || 0);
+
+      const hintParts: string[] = [];
+      if (locNames.length > 0) hintParts.push(locNames.join(', '));
+      if (resCount > 0) hintParts.push(`${resCount} reservoirs`);
+      if (hintParts.length === 0 && e.email) hintParts.push(e.email);
+
+      return {
+        label: hintParts.length > 0 ? `${e.full_name} (${hintParts.join(' • ')})` : e.full_name,
+        value: e.id,
+      };
+    });
+  }, [employees, locations, reservoirs]);
 
   const reservoirOptions = useMemo(() => {
     return (availableReservoirs || []).map(r => ({
@@ -342,26 +381,13 @@ export default function AssociationBillEntryPage() {
     return catalog.filter(ci => !ci.reservoir_id || ci.reservoir_id === reservoirId);
   }, [catalog, reservoirId]);
 
-  const catalogOptions = useMemo(() => {
-    // Unique descriptions to avoid duplicates in datalist
-    const seen = new Set<string>();
-    return filteredCatalog.filter(ci => {
-      if (seen.has(ci.item_description)) return false;
-      seen.add(ci.item_description);
-      return true;
-    });
-  }, [filteredCatalog]);
-
   const allItemOptions = useMemo(() => {
-    const catalogDescs = catalogOptions.map(ci => ci.item_description);
-    // Combine with GRADING_OPTIONS, ensuring uniqueness
-    const combined = Array.from(new Set([...catalogDescs, ...GRADING_OPTIONS]));
-    return combined;
-  }, [catalogOptions]);
+    return buildCleanGradingOptions(filteredCatalog);
+  }, [filteredCatalog]);
 
   const canSubmit =
     !!user &&
-    (userRole === 'fisheries_association' || userRole === 'super_admin') &&
+    canAccessBillEntry &&
     !!fieldOfficerId &&
     !!reservoirId &&
     !!billNo.trim() &&
@@ -380,18 +406,9 @@ export default function AssociationBillEntryPage() {
       if (i !== idx) return it;
       const updated = { ...it, ...patch };
 
-      // If description changed, check if it matches a catalog item to auto-fill price
+      // If description changed, check if it matches a catalog item (including legacy FWP equivalents) to auto-fill price
       if (patch.description !== undefined && catalog) {
-        const matchingItems = catalog.filter(ci =>
-          ci.item_description?.toLowerCase() === patch.description?.toLowerCase() &&
-          (!ci.reservoir_id || ci.reservoir_id === reservoirId)
-        );
-
-        // Prioritize specific over general
-        const specificItem = matchingItems.find(ci => ci.reservoir_id === reservoirId);
-        const generalItem = matchingItems.find(ci => !ci.reservoir_id);
-        const itemToUse = specificItem || generalItem;
-
+        const itemToUse = findCatalogPriceItem(catalog, patch.description, reservoirId);
         if (itemToUse) {
           updated.unit_price = itemToUse.unit_price.toString();
         }
@@ -421,7 +438,7 @@ export default function AssociationBillEntryPage() {
     setSealingTagNumber(bill.sealing_tag_number || '');
     setBoxNumber(bill.box_number || '');
     setItems(bill.items.map((it: any) => ({
-      description: it.description,
+      description: normalizeGradingName(it.description),
       qty: it.qty.toString(),
       pieces: it.pieces !== undefined && it.pieces !== null ? it.pieces.toString() : '',
       unit_price: it.unit_price.toString()
@@ -434,10 +451,12 @@ export default function AssociationBillEntryPage() {
     setEditingBillId(null);
     setBillNo('');
     setBillDate(new Date().toISOString().split('T')[0]);
-    setPurchaserName('');
+    // Keep purchaser name synced with selected officer so officers can enter consecutive bills smoothly
+    setPurchaserName(selectedEmployee?.full_name || '');
     setRemarks('');
     setSealingTagNumber('');
     setBoxNumber('');
+    setPhotoFile(null);
     setItems([{ description: '', qty: '', pieces: '', unit_price: '' }]);
   };
 
@@ -445,8 +464,8 @@ export default function AssociationBillEntryPage() {
     e.preventDefault();
     if (!user) return;
 
-    if (userRole !== 'fisheries_association' && userRole !== 'super_admin') {
-      toast.error('Only Fisheries Association accounts or Super Admins can submit bills.');
+    if (!canAccessBillEntry) {
+      toast.error('You do not currently have permission to submit bills.');
       return;
     }
 
@@ -509,7 +528,7 @@ export default function AssociationBillEntryPage() {
   };
 
   return (
-    <div className="animate-fade-in max-w-5xl">
+    <div className="animate-fade-in max-w-6xl">
       <div className="mb-8 flex flex-col md:flex-row md:items-center justify-between gap-6 pb-6 border-b">
         <div>
           <h1 className="text-3xl font-display font-bold text-foreground tracking-tight underline decoration-primary/20 underline-offset-8">
@@ -727,7 +746,10 @@ export default function AssociationBillEntryPage() {
                       value={sealingTagNumber}
                       onChange={setSealingTagNumber}
                       reservoirId={reservoirId}
+                      fieldOfficerId={fieldOfficerId}
+                      locationId={selectedReservoir?.location_id || null}
                       excludeBillId={editingBillId}
+                      allowMultiple={true}
                       placeholder="Enter or select sent tag number"
                       className="border-b-2 border-t-0 border-x-0 rounded-none focus-visible:ring-0 focus-visible:border-primary h-10 px-0 bg-transparent"
                     />
@@ -833,12 +855,12 @@ export default function AssociationBillEntryPage() {
                       <Table>
                         <TableHeader>
                           <TableRow className="bg-muted/50">
-                            <TableHead className="min-w-[200px] font-bold text-foreground">Item</TableHead>
-                            <TableHead className="w-[100px] min-w-[80px] font-bold text-foreground">Qty (kg)</TableHead>
-                            <TableHead className="w-[115px] min-w-[95px] font-bold text-foreground">Pieces (pcs)</TableHead>
-                            <TableHead className="w-[110px] min-w-[95px] font-bold text-foreground">Price</TableHead>
-                            <TableHead className="w-[110px] min-w-[95px] text-right font-bold text-foreground">Value</TableHead>
-                            <TableHead className="w-[50px]"></TableHead>
+                            <TableHead className="min-w-[190px] px-2 font-bold text-foreground">Item</TableHead>
+                            <TableHead className="w-[155px] min-w-[145px] px-2 font-bold text-foreground">Qty (kg)</TableHead>
+                            <TableHead className="w-[120px] min-w-[105px] px-2 font-bold text-foreground">Pieces (pcs)</TableHead>
+                            <TableHead className="w-[125px] min-w-[110px] px-2 font-bold text-foreground">Price</TableHead>
+                            <TableHead className="w-[120px] min-w-[100px] px-2 text-right font-bold text-foreground">Value</TableHead>
+                            <TableHead className="w-[44px] px-1"></TableHead>
                           </TableRow>
                         </TableHeader>
                         <TableBody>
@@ -848,7 +870,7 @@ export default function AssociationBillEntryPage() {
                               className={activeRowIndex === idx ? "bg-primary/5 border-l-4 border-l-primary" : ""}
                               onClick={() => setActiveRowIndex(idx)}
                             >
-                              <TableCell>
+                              <TableCell className="px-2">
                                 <div className="flex flex-col gap-2">
                                   <Select
                                     value={it.description || ''}
@@ -868,17 +890,17 @@ export default function AssociationBillEntryPage() {
                                   </Select>
                                 </div>
                               </TableCell>
-                              <TableCell>
+                              <TableCell className="px-2">
                                 <Input
                                   value={it.qty}
                                   onChange={(e) => updateItem(idx, { qty: e.target.value })}
                                   onFocus={() => setActiveRowIndex(idx)}
                                   inputMode="decimal"
-                                  placeholder="0"
-                                  className="px-2 md:px-3 h-10 font-bold"
+                                  placeholder="0.00"
+                                  className="min-w-[130px] w-full px-3 h-11 text-base font-mono font-bold text-right"
                                 />
                               </TableCell>
-                              <TableCell>
+                              <TableCell className="px-2">
                                 <div className="space-y-1">
                                   <Input
                                     value={it.pieces}
@@ -886,7 +908,7 @@ export default function AssociationBillEntryPage() {
                                     onFocus={() => setActiveRowIndex(idx)}
                                     inputMode="numeric"
                                     placeholder="0 pcs"
-                                    className="px-2 md:px-3 h-10 font-bold"
+                                    className="px-2.5 h-11 font-bold"
                                   />
                                   {toNumber(it.qty) > 0 && toNumber(it.pieces) > 0 && (
                                     <span className="text-[10px] text-emerald-600 font-semibold block text-center">
@@ -895,33 +917,25 @@ export default function AssociationBillEntryPage() {
                                   )}
                                 </div>
                               </TableCell>
-                              <TableCell>
+                              <TableCell className="px-2">
                                 <Input
                                   value={it.unit_price}
                                   onChange={(e) => updateItem(idx, { unit_price: e.target.value })}
                                   onFocus={() => setActiveRowIndex(idx)}
                                   inputMode="decimal"
                                   placeholder="0"
-                                  readOnly={(() => {
-                                    const matchingItem = catalog?.find(ci =>
-                                      ci.item_description?.toLowerCase() === it.description?.toLowerCase() &&
-                                      (!ci.reservoir_id || ci.reservoir_id === reservoirId)
-                                    );
-                                    return !!matchingItem;
-                                  })()}
-                                  className={(() => {
-                                    const matchingItem = catalog?.find(ci =>
-                                      ci.item_description?.toLowerCase() === it.description?.toLowerCase() &&
-                                      (!ci.reservoir_id || ci.reservoir_id === reservoirId)
-                                    );
-                                    return matchingItem ? "bg-muted px-2 md:px-3 h-10 font-bold" : "px-2 md:px-3 h-10 font-bold";
-                                  })()}
+                                  readOnly={!!findCatalogPriceItem(catalog, it.description, reservoirId)}
+                                  className={
+                                    findCatalogPriceItem(catalog, it.description, reservoirId)
+                                      ? "bg-muted px-2.5 h-11 font-mono font-bold"
+                                      : "px-2.5 h-11 font-mono font-bold"
+                                  }
                                 />
                               </TableCell>
-                              <TableCell className="text-right font-bold text-lg text-primary">
+                              <TableCell className="px-2 text-right font-bold text-lg text-primary whitespace-nowrap">
                                 {lineTotals[idx]?.toFixed(2)}
                               </TableCell>
-                              <TableCell>
+                              <TableCell className="px-1">
                                 <Button
                                   type="button"
                                   variant="ghost"
@@ -984,30 +998,30 @@ export default function AssociationBillEntryPage() {
                             </Button>
                           </div>
 
-                          <div className="grid grid-cols-3 gap-2">
-                            <div className="space-y-1.5">
+                          <div className="grid grid-cols-12 gap-2">
+                            <div className="col-span-5 space-y-1.5">
                               <Label className="text-[10px] uppercase tracking-wider text-muted-foreground">Qty (KG)</Label>
                               <Input
                                 value={it.qty}
                                 onChange={(e) => updateItem(idx, { qty: e.target.value })}
                                 onFocus={() => setActiveRowIndex(idx)}
                                 inputMode="decimal"
-                                placeholder="0"
-                                className="bg-background font-bold"
+                                placeholder="0.00"
+                                className="bg-background font-mono font-bold text-base h-11"
                               />
                             </div>
-                            <div className="space-y-1.5">
-                              <Label className="text-[10px] uppercase tracking-wider text-muted-foreground">Pieces (Pcs)</Label>
+                            <div className="col-span-3 space-y-1.5">
+                              <Label className="text-[10px] uppercase tracking-wider text-muted-foreground">Pieces</Label>
                               <Input
                                 value={it.pieces}
                                 onChange={(e) => updateItem(idx, { pieces: e.target.value })}
                                 onFocus={() => setActiveRowIndex(idx)}
                                 inputMode="numeric"
                                 placeholder="0"
-                                className="bg-background font-bold"
+                                className="bg-background font-bold h-11"
                               />
                             </div>
-                            <div className="space-y-1.5">
+                            <div className="col-span-4 space-y-1.5">
                               <Label className="text-[10px] uppercase tracking-wider text-muted-foreground">Price (LKR)</Label>
                               <Input
                                 value={it.unit_price}
@@ -1015,20 +1029,12 @@ export default function AssociationBillEntryPage() {
                                 onFocus={() => setActiveRowIndex(idx)}
                                 inputMode="decimal"
                                 placeholder="0"
-                                readOnly={(() => {
-                                  const matchingItem = catalog?.find(ci =>
-                                    ci.item_description?.toLowerCase() === it.description?.toLowerCase() &&
-                                    (!ci.reservoir_id || ci.reservoir_id === reservoirId)
-                                  );
-                                  return !!matchingItem;
-                                })()}
-                                className={(() => {
-                                  const matchingItem = catalog?.find(ci =>
-                                    ci.item_description?.toLowerCase() === it.description?.toLowerCase() &&
-                                    (!ci.reservoir_id || ci.reservoir_id === reservoirId)
-                                  );
-                                  return matchingItem ? "bg-muted font-bold" : "bg-background font-bold";
-                                })()}
+                                readOnly={!!findCatalogPriceItem(catalog, it.description, reservoirId)}
+                                className={
+                                  findCatalogPriceItem(catalog, it.description, reservoirId)
+                                    ? "bg-muted font-mono font-bold h-11"
+                                    : "bg-background font-mono font-bold h-11"
+                                }
                               />
                             </div>
                           </div>

@@ -445,3 +445,104 @@ export const GOOGLE_APPS_SCRIPT_TEMPLATE = `function doPost(e) {
       .setMimeType(ContentService.MimeType.JSON);
   }
 }`;
+
+/**
+ * Extracts Google Spreadsheet ID from a full docs.google.com URL and returns
+ * a direct CSV or XLSX export URL that Microsoft Excel (Data -> From Web) can link to live.
+ */
+export function buildExcelLiveLinkFromSheetUrl(
+  sheetUrl: string,
+  format: 'csv' | 'xlsx' = 'csv'
+): string | null {
+  if (!sheetUrl) return null;
+  const match = sheetUrl.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (!match) return null;
+  const sheetId = match[1];
+  const gidMatch = sheetUrl.match(/gid=(\d+)/);
+  const gidParam = gidMatch && format === 'csv' ? `&gid=${gidMatch[1]}` : '';
+  return `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=${format}${gidParam}`;
+}
+
+/**
+ * Posts arbitrary tabular report rows (e.g., Daily Harvest & Cost) to the configured
+ * Google Apps Script Web App so Excel / Google Sheets stays live-linked.
+ */
+export async function postCustomReportToGoogleSheet(
+  appsScriptUrl: string,
+  sheetName: string,
+  headers: string[],
+  rows: Array<Array<string | number>>
+): Promise<{ sheetUrl?: string; rowCount: number }> {
+  const payload = {
+    action: 'sync_daily_harvest_cost',
+    sheetName,
+    headers,
+    rows,
+    syncedAt: new Date().toISOString(),
+  };
+
+  try {
+    const res = await fetch(appsScriptUrl.trim(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+    });
+    if (res.ok) {
+      try {
+        const json = await res.json();
+        return { sheetUrl: json.sheetUrl, rowCount: rows.length };
+      } catch {
+        return { rowCount: rows.length };
+      }
+    }
+    throw new Error(`Sheet sync returned status ${res.status}`);
+  } catch {
+    await fetch(appsScriptUrl.trim(), {
+      method: 'POST',
+      mode: 'no-cors',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload),
+    });
+    return { rowCount: rows.length };
+  }
+}
+
+export const DAILY_HARVEST_EXCEL_APPS_SCRIPT = `function doPost(e) {
+  try {
+    var payload = JSON.parse(e.postData.contents);
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheetName = payload.sheetName || 'Daily Harvest & Cost';
+    var sheet = ss.getSheetByName(sheetName) || ss.insertSheet(sheetName);
+    sheet.clear();
+
+    var headers = payload.headers || [];
+    var rows = payload.rows || [];
+    var numCols = headers.length;
+
+    if (numCols > 0) {
+      sheet.getRange(1, 1, 1, numCols).setValues([headers])
+        .setBackground('#1e3a5f')
+        .setFontColor('#ffffff')
+        .setFontWeight('bold')
+        .setHorizontalAlignment('center');
+      sheet.setRowHeight(1, 28);
+    }
+
+    if (rows.length > 0 && numCols > 0) {
+      sheet.getRange(2, 1, rows.length, numCols).setValues(rows);
+      sheet.getRange(1, 1, rows.length + 1, numCols).setBorder(true, true, true, true, true, true);
+    }
+
+    sheet.setFrozenRows(1);
+    if (numCols > 0) sheet.autoResizeColumns(1, numCols);
+
+    var sheetUrl = ss.getUrl() + '#gid=' + sheet.getSheetId();
+    return ContentService
+      .createTextOutput(JSON.stringify({ ok: true, sheetUrl: sheetUrl, rows: rows.length }))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (err) {
+    return ContentService
+      .createTextOutput(JSON.stringify({ ok: false, error: err.toString() }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}`;

@@ -65,6 +65,7 @@ export function useCreateAssociationBill() {
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['association_bills'] });
+      queryClient.invalidateQueries({ queryKey: ['tag_dispatches'] });
       triggerAutoSyncIfEnabled();
       // Condition 1: New availability/bill submitted (Goes to the Approving Officer)
       // Hardcoded or dynamically fetched phone number can be used
@@ -120,6 +121,7 @@ export function useReviewAssociationBill() {
     },
     onSuccess: (data, variables) => {
       queryClient.invalidateQueries({ queryKey: ['association_bills'] });
+      queryClient.invalidateQueries({ queryKey: ['tag_dispatches'] });
       triggerAutoSyncIfEnabled();
       // Condition 2: Approved or rejected (Goes to the association that submitted it)
       const statusText = variables.status === 'approved' ? '✅ APPROVED' : '❌ REJECTED';
@@ -147,6 +149,7 @@ export function useUpdateAssociationBill() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['association_bills'] });
+      queryClient.invalidateQueries({ queryKey: ['tag_dispatches'] });
       triggerAutoSyncIfEnabled();
     },
   });
@@ -196,6 +199,7 @@ export function useBatchUpdateBoxAndTagNumbers() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['association_bills'] });
+      queryClient.invalidateQueries({ queryKey: ['tag_dispatches'] });
       triggerAutoSyncIfEnabled();
     },
   });

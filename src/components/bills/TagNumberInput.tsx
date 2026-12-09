@@ -19,6 +19,8 @@ interface TagNumberInputProps {
   value: string;
   onChange: (value: string) => void;
   reservoirId?: string | null;
+  fieldOfficerId?: string | null;
+  locationId?: string | null;
   excludeBillId?: string | null;
   placeholder?: string;
   className?: string;
@@ -31,6 +33,8 @@ export function TagNumberInput({
   value,
   onChange,
   reservoirId,
+  fieldOfficerId,
+  locationId,
   excludeBillId,
   placeholder = 'Tag Number',
   className,
@@ -87,11 +91,23 @@ export function TagNumberInput({
         if (aResMatch !== bResMatch) return aResMatch - bResMatch;
       }
 
+      if (fieldOfficerId) {
+        const aOffMatch = a.officerId === fieldOfficerId ? 0 : 1;
+        const bOffMatch = b.officerId === fieldOfficerId ? 0 : 1;
+        if (aOffMatch !== bOffMatch) return aOffMatch - bOffMatch;
+      }
+
+      if (locationId) {
+        const aLocMatch = a.locationId === locationId ? 0 : 1;
+        const bLocMatch = b.locationId === locationId ? 0 : 1;
+        if (aLocMatch !== bLocMatch) return aLocMatch - bLocMatch;
+      }
+
       return a.numericValue - b.numericValue;
     });
 
-    return sorted.slice(0, 60);
-  }, [dispatchedTags, dropdownSearch, value, allowMultiple, reservoirId, excludeBillId]);
+    return sorted.slice(0, 80);
+  }, [dispatchedTags, dropdownSearch, value, allowMultiple, reservoirId, fieldOfficerId, locationId, excludeBillId]);
 
   const handleSelectTag = (entry: DispatchedTagEntry) => {
     if (allowMultiple) {
@@ -136,7 +152,7 @@ export function TagNumberInput({
           />
         </div>
         {hasDispatches && (
-          <Popover open={open} onOpenChange={setOpen}>
+          <Popover open={open} onOpenChange={setOpen} modal={true}>
             <PopoverTrigger asChild>
               <Button
                 type="button"
@@ -150,7 +166,7 @@ export function TagNumberInput({
                 <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
               </Button>
             </PopoverTrigger>
-            <PopoverContent className="w-80 p-2" align="end">
+            <PopoverContent className="w-80 p-2 z-[100] pointer-events-auto" align="end">
               <div className="space-y-2">
                 <div className="relative">
                   <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />

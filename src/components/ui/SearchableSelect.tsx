@@ -39,42 +39,56 @@ export function SearchableSelect({
 
     const selectedOption = options.find((option) => option.value === value);
 
+    const handlePick = (nextValue: string) => {
+        onValueChange(nextValue === value ? "" : nextValue);
+        setOpen(false);
+    };
+
     return (
-        <Popover open={open} onOpenChange={setOpen}>
+        <Popover open={open} onOpenChange={setOpen} modal={true}>
             <PopoverTrigger asChild>
                 <Button
+                    type="button"
                     variant="outline"
                     role="combobox"
                     aria-expanded={open}
-                    className={cn("w-full justify-between font-normal", className)}
+                    className={cn("w-full justify-between font-normal text-left", className)}
                     disabled={disabled}
                 >
-                    {selectedOption ? selectedOption.label : placeholder}
+                    <span className="truncate">
+                        {selectedOption ? selectedOption.label : placeholder}
+                    </span>
                     <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
                 </Button>
             </PopoverTrigger>
-            <PopoverContent className="w-full p-0" align="start">
+            <PopoverContent
+                className="w-[var(--radix-popover-trigger-width)] min-w-[220px] p-0 z-[100] pointer-events-auto"
+                align="start"
+                onOpenAutoFocus={(e) => e.preventDefault()}
+            >
                 <Command>
                     <CommandInput placeholder={placeholder} />
-                    <CommandList>
+                    <CommandList
+                        className="max-h-[260px] overflow-y-auto pointer-events-auto"
+                        onWheel={(e) => e.stopPropagation()}
+                    >
                         <CommandEmpty>{emptyMessage}</CommandEmpty>
                         <CommandGroup>
                             {options.map((option) => (
                                 <CommandItem
                                     key={option.value}
-                                    value={option.label}
-                                    onSelect={() => {
-                                        onValueChange(option.value === value ? "" : option.value);
-                                        setOpen(false);
-                                    }}
+                                    value={`${option.label} ${option.value}`}
+                                    className="cursor-pointer pointer-events-auto"
+                                    onMouseDown={(e) => e.preventDefault()}
+                                    onSelect={() => handlePick(option.value)}
                                 >
                                     <Check
                                         className={cn(
-                                            "mr-2 h-4 w-4",
+                                            "mr-2 h-4 w-4 shrink-0",
                                             value === option.value ? "opacity-100" : "opacity-0"
                                         )}
                                     />
-                                    {option.label}
+                                    <span className="truncate">{option.label}</span>
                                 </CommandItem>
                             ))}
                         </CommandGroup>

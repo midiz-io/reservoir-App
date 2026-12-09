@@ -3,11 +3,50 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
 import { Database } from '@/integrations/supabase/types';
 
+export type IceSheetName = 'Nimantha' | 'Tharaka';
+
+export const ICE_SHEET_NAMES: IceSheetName[] = ['Nimantha', 'Tharaka'];
+
 export type IceDetail = Database['public']['Tables']['ice_details']['Row'] & {
+  sheet_name?: string | null;
   locations?: { name: string } | null;
 };
-export type IceDetailInsert = Database['public']['Tables']['ice_details']['Insert'];
-export type IceDetailUpdate = Database['public']['Tables']['ice_details']['Update'];
+export type IceDetailInsert = Database['public']['Tables']['ice_details']['Insert'] & {
+  sheet_name?: string | null;
+};
+export type IceDetailUpdate = Database['public']['Tables']['ice_details']['Update'] & {
+  sheet_name?: string | null;
+};
+
+const SHEET_TAG_REGEX = /^\[SHEET:(Nimantha|Tharaka)\]\s*/i;
+
+export function extractIceSheetName(row: { sheet_name?: string | null; notes?: string | null }): IceSheetName {
+  const direct = (row.sheet_name || '').trim().toLowerCase();
+  if (direct === 'tharaka') return 'Tharaka';
+  if (direct === 'nimantha') return 'Nimantha';
+
+  const noteMatch = (row.notes || '').match(SHEET_TAG_REGEX);
+  if (noteMatch) {
+    return noteMatch[1].toLowerCase() === 'tharaka' ? 'Tharaka' : 'Nimantha';
+  }
+  return 'Nimantha';
+}
+
+export function stripIceSheetTag(notes: string | null | undefined): string {
+  return (notes || '').replace(SHEET_TAG_REGEX, '').trim();
+}
+
+function encodeSheetInNotes(sheetName: IceSheetName, notes: string | null | undefined): string {
+  const clean = stripIceSheetTag(notes);
+  return clean ? `[SHEET:${sheetName}] ${clean}` : `[SHEET:${sheetName}]`;
+}
+
+function isMissingColumnError(error: any): boolean {
+  if (!error) return false;
+  const msg = String(error.message || '').toLowerCase();
+  const code = String(error.code || '');
+  return code === '42703' || code === 'PGRST204' || msg.includes('sheet_name') || msg.includes('column');
+}
 
 const db = supabase as any;
 const LOCAL_ICE_STORAGE_KEY = 'reservoir_watch_ice_details_v1';
@@ -25,6 +64,7 @@ export const ICE_DETAILS_SETUP_SQL = `CREATE TABLE IF NOT EXISTS public.ice_deta
     paid_amount NUMERIC NOT NULL DEFAULT 0 CHECK (paid_amount >= 0),
     paid_date DATE,
     driver_name TEXT,
+    sheet_name TEXT NOT NULL DEFAULT 'Nimantha',
     location_id UUID REFERENCES public.locations(id) ON DELETE SET NULL,
     notes TEXT,
     created_by UUID REFERENCES auth.users(id) ON DELETE SET NULL,
@@ -127,13 +167,21 @@ export function useIceDetails() {
       if (error) {
         if (isMissingTableError(error)) {
           queryClient.setQueryData(FALLBACK_MODE_QUERY_KEY, true);
-          return readLocalIceDetails();
+          return readLocalIceDetails().map((row) => ({
+            ...row,
+            sheet_name: extractIceSheetName(row),
+            notes: stripIceSheetTag(row.notes) || null,
+          }));
         }
         throw error;
       }
 
       queryClient.setQueryData(FALLBACK_MODE_QUERY_KEY, false);
-      return (data || []) as IceDetail[];
+      return ((data || []) as IceDetail[]).map((row) => ({
+        ...row,
+        sheet_name: extractIceSheetName(row),
+        notes: stripIceSheetTag(row.notes) || null,
+      }));
     },
   });
 }
@@ -143,11 +191,30 @@ export function useCreateIceDetail() {
 
   return useMutation({
     mutationFn: async (entry: IceDetailInsert) => {
-      const { data, error } = await db
+      const sheetName = extractIceSheetName(entry);
+      const cleanNotes = stripIceSheetTag(entry.notes) || null;
+      const payloadWithSheet = { ...entry, sheet_name: sheetName, notes: cleanNotes };
+
+      let { data, error } = await db
         .from('ice_details')
-        .insert(entry)
+        .insert(payloadWithSheet)
         .select()
         .single();
+
+      // If Supabase table exists but sheet_name column hasn't been added yet, store tag safely in notes
+      if (error && !isMissingTableError(error) && isMissingColumnError(error)) {
+        const { sheet_name: _omit, ...withoutSheetCol } = payloadWithSheet;
+        const retry = await db
+          .from('ice_details')
+          .insert({
+            ...withoutSheetCol,
+            notes: encodeSheetInNotes(sheetName, cleanNotes),
+          })
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
 
       if (error) {
         if (isMissingTableError(error)) {
@@ -165,8 +232,9 @@ export function useCreateIceDetail() {
             paid_amount: entry.paid_amount ?? 0,
             paid_date: entry.paid_date ?? null,
             driver_name: entry.driver_name ?? null,
+            sheet_name: sheetName,
             location_id: entry.location_id ?? null,
-            notes: entry.notes ?? null,
+            notes: cleanNotes,
             created_by: entry.created_by ?? null,
             created_at: now,
             updated_at: now,
@@ -193,12 +261,33 @@ export function useUpdateIceDetail() {
 
   return useMutation({
     mutationFn: async ({ id, ...updates }: IceDetailUpdate & { id: string }) => {
-      const { data, error } = await db
+      const normalizedUpdates = { ...updates };
+      if (normalizedUpdates.notes !== undefined) {
+        normalizedUpdates.notes = stripIceSheetTag(normalizedUpdates.notes) || null;
+      }
+
+      let { data, error } = await db
         .from('ice_details')
-        .update(updates)
+        .update(normalizedUpdates)
         .eq('id', id)
         .select()
         .single();
+
+      if (error && !isMissingTableError(error) && isMissingColumnError(error)) {
+        const { sheet_name, ...withoutSheetCol } = normalizedUpdates;
+        if (sheet_name) {
+          const sheetVal: IceSheetName = sheet_name.toLowerCase() === 'tharaka' ? 'Tharaka' : 'Nimantha';
+          withoutSheetCol.notes = encodeSheetInNotes(sheetVal, withoutSheetCol.notes);
+        }
+        const retry = await db
+          .from('ice_details')
+          .update(withoutSheetCol)
+          .eq('id', id)
+          .select()
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
 
       if (error) {
         if (isMissingTableError(error)) {
@@ -208,7 +297,7 @@ export function useUpdateIceDetail() {
           let updatedRow: IceDetail | null = null;
           const next = current.map((row) => {
             if (row.id !== id) return row;
-            updatedRow = { ...row, ...updates, updated_at: now };
+            updatedRow = { ...row, ...normalizedUpdates, updated_at: now };
             return updatedRow;
           });
           writeLocalIceDetails(next);

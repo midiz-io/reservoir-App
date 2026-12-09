@@ -19,7 +19,8 @@ import {
   Plus,
   FileText,
   Download,
-  MessageCircle
+  MessageCircle,
+  AlertTriangle
 } from 'lucide-react';
 import {
   Dialog,
@@ -46,6 +47,8 @@ import { useEmployees, useDeleteEmployee, useCreateEmployee, useUpdateEmployee, 
 import { toast } from 'sonner';
 import { EmployeeFormDialog } from '@/components/employees/EmployeeFormDialog';
 import { useLocations } from '@/hooks/useLocations';
+import { useReservoirs } from '@/hooks/useReservoirs';
+import { useAssociationBills } from '@/hooks/useAssociationBills';
 import { Database } from '@/integrations/supabase/types';
 import { supabase } from '@/integrations/supabase/client';
 
@@ -56,14 +59,48 @@ export default function EmployeesPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [dialogOpen, setDialogOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [duplicateInspectorOpen, setDuplicateInspectorOpen] = useState(false);
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null);
   const [sessionPasswords, setSessionPasswords] = useState<Record<string, { current?: string, updated?: string }>>({});
 
   const { data: employees, isLoading } = useEmployees();
   const { data: locations } = useLocations();
+  const { data: reservoirs } = useReservoirs();
+  const { data: bills } = useAssociationBills();
   const deleteEmployee = useDeleteEmployee();
   const createEmployee = useCreateEmployee();
   const updateEmployee = useUpdateEmployee();
+
+  // Read-only detector for duplicate / similar field officer names (never deletes automatically)
+  const duplicateOfficerGroups = useMemo(() => {
+    if (!employees) return [];
+    const groups = new Map<string, EmployeeWithRole[]>();
+    employees.forEach((emp) => {
+      const tokens = (emp.full_name || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+      const firstWord = tokens[0] || '';
+      if (!firstWord) return;
+      const list = groups.get(firstWord) || [];
+      list.push(emp);
+      groups.set(firstWord, list);
+    });
+    return Array.from(groups.entries())
+      .filter(([, list]) => list.length > 1)
+      .map(([key, list]) => ({
+        key,
+        records: list.map((emp) => {
+          const locNames = (emp.assigned_locations || [])
+            .map((id) => locations?.find((l) => l.id === id)?.name)
+            .filter(Boolean) as string[];
+          const assignedResCount = (reservoirs || []).filter(
+            (r) => r.location_id && emp.assigned_locations?.includes(r.location_id)
+          ).length;
+          const billCount = (bills || []).filter(
+            (b: any) => b.field_officer_employee_id === emp.id
+          ).length;
+          return { emp, locNames, assignedResCount, billCount };
+        }),
+      }));
+  }, [employees, locations, reservoirs, bills]);
 
   const filteredEmployees = (employees as EmployeeWithRole[])?.filter(e =>
     e.full_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -491,6 +528,33 @@ export default function EmployeesPage() {
       </div>
 
       {/* Stats Cards */}
+      {duplicateOfficerGroups.length > 0 && (
+        <Card className="mb-6 border-amber-500/40 bg-amber-500/5">
+          <CardContent className="py-3.5 px-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="text-sm font-bold text-foreground">
+                  {duplicateOfficerGroups.length} Duplicate / Similar Field Officer Name Group(s) Detected
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Review assigned centers, reservoirs, and bill counts before removing any duplicate record.
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setDuplicateInspectorOpen(true)}
+              className="border-amber-500/40 text-amber-700 hover:bg-amber-500/10 font-semibold shrink-0"
+            >
+              Inspect Duplicates
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
         <Card>
           <CardContent className="pt-4">
@@ -803,6 +867,64 @@ export default function EmployeesPage() {
         onSubmit={handleSubmit}
         isLoading={createEmployee.isPending || updateEmployee.isPending}
       />
+
+      {/* Read-only Duplicate Field Officers Inspector Dialog */}
+      <Dialog open={duplicateInspectorOpen} onOpenChange={setDuplicateInspectorOpen}>
+        <DialogContent className="max-w-3xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <AlertTriangle className="h-5 w-5 text-amber-600" />
+              Duplicate Field Officers Inspector (Read-Only)
+            </DialogTitle>
+          </DialogHeader>
+          <p className="text-xs text-muted-foreground">
+            Compare assigned centers, reservoir counts, and existing bills before deciding which duplicate to keep. No records are changed automatically.
+          </p>
+          <div className="space-y-4 mt-2">
+            {duplicateOfficerGroups.map((group) => (
+              <div key={group.key} className="border rounded-lg overflow-hidden">
+                <div className="bg-muted/40 px-3 py-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                  Group: "{group.key}" ({group.records.length} records)
+                </div>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Full Name</TableHead>
+                      <TableHead>Email</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead>Assigned Centers</TableHead>
+                      <TableHead className="text-right">Reservoirs</TableHead>
+                      <TableHead className="text-right">Bills</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {group.records.map(({ emp, locNames, assignedResCount, billCount }) => (
+                      <TableRow key={emp.id}>
+                        <TableCell className="font-semibold">{emp.full_name}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">{emp.email}</TableCell>
+                        <TableCell>
+                          <Badge variant={emp.status === 'active' ? 'default' : 'secondary'} className="text-[10px]">
+                            {emp.status}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          {locNames.length > 0 ? locNames.join(', ') : '— None —'}
+                        </TableCell>
+                        <TableCell className="text-right font-mono font-bold text-primary">
+                          {assignedResCount}
+                        </TableCell>
+                        <TableCell className="text-right font-mono font-bold text-emerald-600">
+                          {billCount}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={reportOpen} onOpenChange={setReportOpen}>
         <DialogContent className="max-w-4xl max-h-[80vh] flex flex-col">

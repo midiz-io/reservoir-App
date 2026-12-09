@@ -35,6 +35,7 @@ import HarvestDailyCostPage from "./pages/HarvestDailyCostPage";
 import PackingBillsPage from "./pages/PackingBillsPage";
 import AssociationRegistrationPage from "./pages/AssociationRegistrationPage";
 import CenterExpensesPage from "./pages/CenterExpensesPage";
+import { useCanAccessBillEntry } from "@/hooks/useFieldOfficerBillAccess";
 import { supabase } from "@/integrations/supabase/client";
 import '@fontsource/outfit/300.css';
 import '@fontsource/outfit/400.css';
@@ -140,6 +141,34 @@ function ProtectedRoute({
   return <MainLayout>{children}</MainLayout>;
 }
 
+function BillEntryProtectedRoute({ children }: { children: React.ReactNode }) {
+  const { isAuthenticated, isLoading: authLoading, userRole } = useAuth();
+  const { canAccessBillEntry, isLoading: accessLoading } = useCanAccessBillEntry();
+
+  if (authLoading || accessLoading || (isAuthenticated && !userRole)) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace />;
+  }
+
+  if (!canAccessBillEntry) {
+    if (userRole === 'packing_staff') return <Navigate to="/packing/bills" replace />;
+    return <Navigate to="/dashboard" replace />;
+  }
+
+  return (
+    <ProtectedRoute allowedRoles={['fisheries_association', 'super_admin', 'employee']}>
+      {children}
+    </ProtectedRoute>
+  );
+}
+
 function RoleHomeRedirect() {
   const { userRole, isLoading } = useAuth();
   if (isLoading) return null;
@@ -234,9 +263,9 @@ function AppRoutes() {
       <Route
         path="/association/bills/new"
         element={
-          <ProtectedRoute allowedRoles={['fisheries_association', 'super_admin']}>
+          <BillEntryProtectedRoute>
             <AssociationBillEntryPage />
-          </ProtectedRoute>
+          </BillEntryProtectedRoute>
         }
       />
       <Route

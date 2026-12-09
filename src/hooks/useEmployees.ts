@@ -63,17 +63,22 @@ export function useEmployee(id: string) {
   });
 }
 
-export function useCurrentEmployee() {
+export function useCurrentEmployee(userId?: string | null, enabled = true) {
   return useQuery({
-    queryKey: ['current_employee'],
+    queryKey: ['current_employee', userId || 'self'],
+    enabled: enabled && userId !== 'packing-staff-id',
     queryFn: async (): Promise<Employee | null> => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return null;
+      let resolvedUserId = userId;
+      if (!resolvedUserId) {
+        const { data: { user } } = await supabase.auth.getUser();
+        resolvedUserId = user?.id;
+      }
+      if (!resolvedUserId || resolvedUserId === 'packing-staff-id') return null;
 
       const { data, error } = await db
         .from('employees')
         .select('*')
-        .eq('user_id', user.id)
+        .eq('user_id', resolvedUserId)
         .maybeSingle();
 
       if (error) throw error;

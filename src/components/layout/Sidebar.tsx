@@ -30,6 +30,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { useState, useEffect } from 'react';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet';
+import { useCanAccessBillEntry } from '@/hooks/useFieldOfficerBillAccess';
 
 const navItems = [
   { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard', roles: ['super_admin', 'employee'] },
@@ -56,11 +57,15 @@ const navItems = [
 // Desktop Sidebar
 export function Sidebar() {
   const { user, userRole, signOut, hasRole } = useAuth();
+  const { canAccessBillEntry } = useCanAccessBillEntry();
   const [isCollapsed, setIsCollapsed] = useState(false);
 
-  const filteredNavItems = navItems.filter(
-    item => item.roles.some(role => hasRole(role as any))
-  );
+  const filteredNavItems = navItems.filter(item => {
+    if (item.to === '/association/bills/new') {
+      return canAccessBillEntry;
+    }
+    return item.roles.some(role => hasRole(role as any));
+  });
 
   return (
     <aside
@@ -139,6 +144,7 @@ export function Sidebar() {
 // Mobile Header with Sheet
 export function MobileHeader() {
   const { user, userRole, signOut, hasRole } = useAuth();
+  const { canAccessBillEntry } = useCanAccessBillEntry();
   const [open, setOpen] = useState(false);
   const location = useLocation();
 
@@ -147,9 +153,12 @@ export function MobileHeader() {
     setOpen(false);
   }, [location.pathname]);
 
-  const filteredNavItems = navItems.filter(
-    item => item.roles.some(role => hasRole(role as any))
-  );
+  const filteredNavItems = navItems.filter(item => {
+    if (item.to === '/association/bills/new') {
+      return canAccessBillEntry;
+    }
+    return item.roles.some(role => hasRole(role as any));
+  });
 
   return (
     <header className="lg:hidden fixed top-0 left-0 right-0 z-50 bg-card border-b border-border h-16 flex items-center justify-between px-4">

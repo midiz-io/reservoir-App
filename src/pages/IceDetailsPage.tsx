@@ -5,6 +5,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableFooter } from '@/components/ui/table';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
@@ -32,6 +33,10 @@ import {
   useUpdateIceDetail,
   useDeleteIceDetail,
   IceDetail,
+  IceSheetName,
+  ICE_SHEET_NAMES,
+  extractIceSheetName,
+  stripIceSheetTag,
 } from '@/hooks/useIceDetails';
 
 const DEFAULT_ICE_CUBE_RATE = 570;
@@ -39,7 +44,9 @@ const DEFAULT_ICE_CUBE_RATE = 570;
 function formatDisplayDate(raw: string | null | undefined): string {
   if (!raw) return '';
   const datePart = raw.split('T')[0];
-  const d = new Date(datePart);
+  const parts = datePart.split('-').map(Number);
+  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return datePart;
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
   if (isNaN(d.getTime())) return datePart;
   const day = d.getDate();
   const mon = d.toLocaleString('en-US', { month: 'short' });
@@ -57,6 +64,7 @@ export default function IceDetailsPage() {
   const updateIce = useUpdateIceDetail();
   const deleteIce = useDeleteIceDetail();
 
+  const [activeSheet, setActiveSheet] = useState<'Nimantha' | 'Tharaka' | 'all'>('Nimantha');
   const [searchQuery, setSearchQuery] = useState('');
   const [driverFilter, setDriverFilter] = useState<string>('all');
   const [startDate, setStartDate] = useState('');
@@ -65,6 +73,7 @@ export default function IceDetailsPage() {
   // Add / Edit Dialog State
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<IceDetail | null>(null);
+  const [sheetName, setSheetName] = useState<IceSheetName>('Nimantha');
   const [entryDate, setEntryDate] = useState(new Date().toISOString().split('T')[0]);
   const [boxes, setBoxes] = useState('');
   const [iceCubes, setIceCubes] = useState('');
@@ -85,42 +94,63 @@ export default function IceDetailsPage() {
   const [quickPayAmount, setQuickPayAmount] = useState('');
   const [quickPayDate, setQuickPayDate] = useState(new Date().toISOString().split('T')[0]);
 
-  // Compute chronological running balance and extra cubes across all records
+  // Count records per sheet for tab badges
+  const sheetCounts = useMemo(() => {
+    const counts = { Nimantha: 0, Tharaka: 0, all: 0 };
+    (iceRecords || []).forEach((rec) => {
+      const s = extractIceSheetName(rec);
+      counts[s] += 1;
+      counts.all += 1;
+    });
+    return counts;
+  }, [iceRecords]);
+
+  // Compute chronological running balance INDEPENDENTLY per sheet (Nimantha / Tharaka)
   const ledgerRows = useMemo(() => {
     if (!iceRecords) return [];
-    let runningBalance = 0;
+    const runningBySheet: Record<IceSheetName, number> = {
+      Nimantha: 0,
+      Tharaka: 0,
+    };
 
     return iceRecords.map((rec) => {
+      const sheet = extractIceSheetName(rec);
       const boxCount = Number(rec.boxes) || 0;
       const cubeCount = Number(rec.ice_cubes) || 0;
       const extraCubes = cubeCount - boxCount;
       const amt = Number(rec.bill_amount) || 0;
       const paid = Number(rec.paid_amount) || 0;
-      runningBalance += amt - paid;
+      runningBySheet[sheet] += amt - paid;
 
       return {
         ...rec,
+        resolvedSheet: sheet,
         boxCount,
         cubeCount,
         extraCubes,
         billAmtNum: amt,
         paidAmtNum: paid,
-        runningBalance,
+        runningBalance: runningBySheet[sheet],
       };
     });
   }, [iceRecords]);
 
+  const sheetScopedRows = useMemo(() => {
+    if (activeSheet === 'all') return ledgerRows;
+    return ledgerRows.filter((row) => row.resolvedSheet === activeSheet);
+  }, [ledgerRows, activeSheet]);
+
   const driverOptions = useMemo(() => {
     const set = new Set<string>();
-    ledgerRows.forEach((r) => {
+    sheetScopedRows.forEach((r) => {
       if (r.driver_name?.trim()) set.add(r.driver_name.trim());
     });
     return Array.from(set).sort();
-  }, [ledgerRows]);
+  }, [sheetScopedRows]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return ledgerRows.filter((row) => {
+    return sheetScopedRows.filter((row) => {
       if (startDate && row.entry_date < startDate) return false;
       if (endDate && row.entry_date > endDate) return false;
       if (driverFilter !== 'all' && (row.driver_name || '').trim() !== driverFilter) return false;
@@ -128,11 +158,12 @@ export default function IceDetailsPage() {
         const matchBill = (row.bill_no || '').toLowerCase().includes(q);
         const matchRef = (row.payment_ref || '').toLowerCase().includes(q);
         const matchDriver = (row.driver_name || '').toLowerCase().includes(q);
-        if (!matchBill && !matchRef && !matchDriver) return false;
+        const matchSheet = row.resolvedSheet.toLowerCase().includes(q);
+        if (!matchBill && !matchRef && !matchDriver && !matchSheet) return false;
       }
       return true;
     });
-  }, [ledgerRows, startDate, endDate, driverFilter, searchQuery]);
+  }, [sheetScopedRows, startDate, endDate, driverFilter, searchQuery]);
 
   const summary = useMemo(() => {
     const totals = filteredRows.reduce(
@@ -146,10 +177,19 @@ export default function IceDetailsPage() {
       },
       { boxes: 0, iceCubes: 0, extraCubes: 0, billAmount: 0, paidAmount: 0 }
     );
+    const hasActiveSubFilters = Boolean(startDate || endDate || driverFilter !== 'all' || searchQuery.trim());
     const currentBalance =
-      ledgerRows.length > 0 ? ledgerRows[ledgerRows.length - 1].runningBalance : 0;
+      activeSheet === 'all'
+        ? filteredRows.reduce((sum, r) => sum + (r.billAmtNum - r.paidAmtNum), 0)
+        : hasActiveSubFilters
+          ? filteredRows.length > 0
+            ? filteredRows[filteredRows.length - 1].runningBalance
+            : 0
+          : sheetScopedRows.length > 0
+            ? sheetScopedRows[sheetScopedRows.length - 1].runningBalance
+            : 0;
     return { ...totals, currentBalance };
-  }, [filteredRows, ledgerRows]);
+  }, [filteredRows, sheetScopedRows, activeSheet, startDate, endDate, driverFilter, searchQuery]);
 
   const handleIceCubesOrRateChange = (nextCubes: string, nextRate: string) => {
     setIceCubes(nextCubes);
@@ -163,6 +203,7 @@ export default function IceDetailsPage() {
 
   const openAddDialog = () => {
     setEditingEntry(null);
+    setSheetName(activeSheet === 'Tharaka' ? 'Tharaka' : 'Nimantha');
     setEntryDate(new Date().toISOString().split('T')[0]);
     setBoxes('');
     setIceCubes('');
@@ -181,6 +222,7 @@ export default function IceDetailsPage() {
 
   const openEditDialog = (rec: IceDetail) => {
     setEditingEntry(rec);
+    setSheetName(extractIceSheetName(rec));
     setEntryDate(rec.entry_date);
     setBoxes(String(rec.boxes));
     setIceCubes(String(rec.ice_cubes));
@@ -193,7 +235,7 @@ export default function IceDetailsPage() {
     setPaidDate(rec.paid_date || '');
     setDriverName(rec.driver_name || '');
     setLocationId(rec.location_id || 'none');
-    setNotes(rec.notes || '');
+    setNotes(stripIceSheetTag(rec.notes));
     setIsDialogOpen(true);
   };
 
@@ -217,6 +259,7 @@ export default function IceDetailsPage() {
 
     const payload = {
       entry_date: entryDate,
+      sheet_name: sheetName,
       boxes: Math.max(0, Math.round(Number(boxes) || 0)),
       ice_cubes: Number(iceCubes) || 0,
       unit_rate: Number(unitRate) || DEFAULT_ICE_CUBE_RATE,
@@ -273,6 +316,7 @@ export default function IceDetailsPage() {
 
   const handleExportCSV = () => {
     const headers = [
+      'Sheet',
       'Date',
       'Boxes',
       'Ice Cubes',
@@ -286,6 +330,7 @@ export default function IceDetailsPage() {
       'Driver',
     ];
     const rows = filteredRows.map((r) => [
+      `"${r.resolvedSheet}"`,
       `"${formatDisplayDate(r.entry_date)}"`,
       r.boxCount,
       r.cubeCount,
@@ -303,7 +348,8 @@ export default function IceDetailsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Ice_Details_${new Date().toISOString().split('T')[0]}.csv`;
+    const sheetSuffix = activeSheet === 'all' ? 'All_Sheets' : activeSheet;
+    a.download = `Ice_Details_${sheetSuffix}_${new Date().toISOString().split('T')[0]}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -343,6 +389,43 @@ export default function IceDetailsPage() {
             </Button>
           )}
         </div>
+      </div>
+
+      {/* Sheet Switcher: Nimantha Sheet / Tharaka Sheet / All Sheets */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden">
+        <Tabs
+          value={activeSheet}
+          onValueChange={(v) => {
+            setActiveSheet(v as 'Nimantha' | 'Tharaka' | 'all');
+            setDriverFilter('all');
+          }}
+        >
+          <TabsList className="h-11 p-1 bg-muted/60">
+            <TabsTrigger value="Nimantha" className="px-4 font-bold gap-2">
+              Nimantha Sheet
+              <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                {sheetCounts.Nimantha}
+              </Badge>
+            </TabsTrigger>
+            <TabsTrigger value="Tharaka" className="px-4 font-bold gap-2">
+              Tharaka Sheet
+              <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                {sheetCounts.Tharaka}
+              </Badge>
+            </TabsTrigger>
+            <TabsTrigger value="all" className="px-4 font-semibold gap-2">
+              All Sheets
+              <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                {sheetCounts.all}
+              </Badge>
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <p className="text-xs text-muted-foreground">
+          {activeSheet === 'all'
+            ? 'Showing combined records from both Nimantha & Tharaka sheets.'
+            : `Viewing ${activeSheet}'s dedicated ice sheet with independent running balance.`}
+        </p>
       </div>
 
       {/* Summary Cards */}
@@ -449,18 +532,32 @@ export default function IceDetailsPage() {
         </CardContent>
       </Card>
 
-      {/* Ice Details Ledger Table matching Image 2 */}
+      {/* Ice Details Ledger Table */}
       <Card className="overflow-hidden">
         <CardHeader className="pb-3">
-          <CardTitle>Ice Details Sheet</CardTitle>
-          <CardDescription>
-            Running balance automatically accumulates Bill Amounts minus Paid Amounts.
-          </CardDescription>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <CardTitle>
+                Ice Details Sheet — {activeSheet === 'all' ? 'All Sheets (Nimantha & Tharaka)' : `${activeSheet} Sheet`}
+              </CardTitle>
+              <CardDescription>
+                Running balance automatically accumulates Bill Amounts minus Paid Amounts per sheet.
+              </CardDescription>
+            </div>
+            {activeSheet !== 'all' && (
+              <Badge className="bg-primary/15 text-primary border-primary/30 text-xs font-bold px-3 py-1">
+                {activeSheet}
+              </Badge>
+            )}
+          </div>
         </CardHeader>
         <CardContent className="p-0 overflow-x-auto">
           <Table>
             <TableHeader>
               <TableRow className="bg-yellow-300/90 hover:bg-yellow-300/90 text-black font-bold border-b-2 border-black/20">
+                {activeSheet === 'all' && (
+                  <TableHead className="font-bold text-black">Sheet</TableHead>
+                )}
                 <TableHead className="font-bold text-black">Date</TableHead>
                 <TableHead className="font-bold text-black text-right">Boxes</TableHead>
                 <TableHead className="font-bold text-black text-right">Ice Cubes</TableHead>
@@ -478,6 +575,20 @@ export default function IceDetailsPage() {
             <TableBody>
               {filteredRows.map((row) => (
                 <TableRow key={row.id} className="hover:bg-muted/40">
+                  {activeSheet === 'all' && (
+                    <TableCell className="whitespace-nowrap">
+                      <Badge
+                        variant="outline"
+                        className={
+                          row.resolvedSheet === 'Nimantha'
+                            ? 'bg-sky-500/10 text-sky-700 border-sky-500/30 font-bold'
+                            : 'bg-violet-500/10 text-violet-700 border-violet-500/30 font-bold'
+                        }
+                      >
+                        {row.resolvedSheet}
+                      </Badge>
+                    </TableCell>
+                  )}
                   <TableCell className="whitespace-nowrap font-medium">
                     {formatDisplayDate(row.entry_date)}
                   </TableCell>
@@ -549,8 +660,8 @@ export default function IceDetailsPage() {
               ))}
               {filteredRows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={12} className="h-24 text-center text-muted-foreground">
-                    No ice details recorded yet. Click "Add Ice Bill" to add your first entry.
+                  <TableCell colSpan={activeSheet === 'all' ? 13 : 12} className="h-24 text-center text-muted-foreground">
+                    No ice details recorded {activeSheet !== 'all' ? `for ${activeSheet}'s sheet ` : ''}yet. Click "Add Ice Bill" to add your first entry.
                   </TableCell>
                 </TableRow>
               )}
@@ -558,6 +669,7 @@ export default function IceDetailsPage() {
             {filteredRows.length > 0 && (
               <TableFooter className="font-bold">
                 <TableRow>
+                  {activeSheet === 'all' && <TableCell></TableCell>}
                   <TableCell>TOTALS</TableCell>
                   <TableCell className="text-right font-mono">{summary.boxes}</TableCell>
                   <TableCell className="text-right font-mono">{summary.iceCubes.toFixed(2)}</TableCell>
@@ -592,6 +704,22 @@ export default function IceDetailsPage() {
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSave} className="space-y-4">
+            <div className="space-y-2">
+              <Label>Ice Sheet *</Label>
+              <Select value={sheetName} onValueChange={(v) => setSheetName(v as IceSheetName)}>
+                <SelectTrigger className="font-semibold">
+                  <SelectValue placeholder="Select Sheet" />
+                </SelectTrigger>
+                <SelectContent>
+                  {ICE_SHEET_NAMES.map((name) => (
+                    <SelectItem key={name} value={name}>
+                      {name} Sheet
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-2">
                 <Label htmlFor="ice_date">Date *</Label>

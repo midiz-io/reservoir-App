@@ -98,6 +98,11 @@ export default function TagTrackingPage() {
       const startTag = formatTagNumber(d.prefix, d.start_number, d.pad_length);
       const endTag = formatTagNumber(d.prefix, d.end_number, d.pad_length);
       const arrivalPercent = totalCount > 0 ? (arrivedCount / totalCount) * 100 : 0;
+      const receivedDates = tagsForBatch
+        .map((t) => t.receivedDate)
+        .filter((dt): dt is string => Boolean(dt))
+        .sort();
+      const latestReceivedDate = receivedDates.length > 0 ? receivedDates[receivedDates.length - 1] : null;
 
       return {
         ...d,
@@ -107,6 +112,7 @@ export default function TagTrackingPage() {
         arrivedCount,
         pendingCount,
         arrivalPercent,
+        latestReceivedDate,
       };
     });
   }, [dispatches, allDispatchedTags]);
@@ -120,13 +126,16 @@ export default function TagTrackingPage() {
       if (q) {
         const matchTag = t.tagCode.toLowerCase().includes(q);
         const matchRes = (t.reservoirName || '').toLowerCase().includes(q);
+        const matchLoc = (t.locationName || '').toLowerCase().includes(q);
+        const matchOff = (t.officerName || '').toLowerCase().includes(q);
+        const matchRec = (t.receivedDate || '').toLowerCase().includes(q);
         const matchBill = t.matchedBills.some(
           (b) =>
             b.billNo.toLowerCase().includes(q) ||
             b.supplierName.toLowerCase().includes(q) ||
             b.reservoirName.toLowerCase().includes(q)
         );
-        if (!matchTag && !matchRes && !matchBill) return false;
+        if (!matchTag && !matchRes && !matchLoc && !matchOff && !matchRec && !matchBill) return false;
       }
       return true;
     });
@@ -140,26 +149,86 @@ export default function TagTrackingPage() {
     return { total, arrived, pending, rate };
   }, [allDispatchedTags]);
 
-  const reservoirOptions = useMemo(() => {
-    return [
-      { label: 'All / Unassigned', value: 'none' },
-      ...(reservoirs || []).map((r) => ({ label: r.name, value: r.id })),
-    ];
-  }, [reservoirs]);
-
   const locationOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    (locations || []).forEach((l) => {
+      if (l?.id && l?.name) map.set(l.id, l.name);
+    });
+    // Also ensure any location referenced on reservoirs is included
+    (reservoirs || []).forEach((r) => {
+      if (r.location_id && r.locations?.name && !map.has(r.location_id)) {
+        map.set(r.location_id, r.locations.name);
+      }
+    });
+    const sorted = Array.from(map.entries())
+      .map(([id, name]) => ({ label: name, value: id }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+
+    return [{ label: 'All / Unassigned', value: 'none' }, ...sorted];
+  }, [locations, reservoirs]);
+
+  const reservoirOptions = useMemo(() => {
+    const list = [...(reservoirs || [])].sort((a, b) => {
+      // Prioritize reservoirs belonging to selected location if chosen
+      if (locationId && locationId !== 'none') {
+        const aMatch = a.location_id === locationId ? 0 : 1;
+        const bMatch = b.location_id === locationId ? 0 : 1;
+        if (aMatch !== bMatch) return aMatch - bMatch;
+      }
+      return a.name.localeCompare(b.name);
+    });
+
     return [
       { label: 'All / Unassigned', value: 'none' },
-      ...(locations || []).map((l) => ({ label: l.name, value: l.id })),
+      ...list.map((r) => ({
+        label: r.locations?.name ? `${r.name} (${r.locations.name})` : r.name,
+        value: r.id,
+      })),
     ];
-  }, [locations]);
+  }, [reservoirs, locationId]);
 
   const officerOptions = useMemo(() => {
+    const locMap = new Map<string, string>();
+    (locations || []).forEach((l) => locMap.set(l.id, l.name));
+
+    const activeList = (employees || []).filter(
+      (e) => e.status !== 'inactive' && e.role !== 'packing_staff'
+    );
+
+    const nameCounts = new Map<string, number>();
+    activeList.forEach((e) => {
+      const k = (e.full_name || '').trim().toLowerCase();
+      nameCounts.set(k, (nameCounts.get(k) || 0) + 1);
+    });
+
+    const sorted = [...activeList].sort((a, b) => {
+      // Prioritize officers assigned to the selected center
+      if (locationId && locationId !== 'none') {
+        const aMatch = a.assigned_locations?.includes(locationId) ? 0 : 1;
+        const bMatch = b.assigned_locations?.includes(locationId) ? 0 : 1;
+        if (aMatch !== bMatch) return aMatch - bMatch;
+      }
+      return (a.full_name || '').localeCompare(b.full_name || '');
+    });
+
     return [
       { label: 'All / Unassigned', value: 'none' },
-      ...(employees || []).map((e) => ({ label: e.full_name, value: e.id })),
+      ...sorted.map((e) => {
+        const k = (e.full_name || '').trim().toLowerCase();
+        const isDup = (nameCounts.get(k) || 0) > 1;
+        const locNames = (e.assigned_locations || [])
+          .map((id) => locMap.get(id))
+          .filter(Boolean);
+        let label = e.full_name;
+        if (locNames.length > 0) {
+          label = `${e.full_name} (${locNames.join(', ')})`;
+        } else if (isDup && e.email) {
+          label = `${e.full_name} (${e.email})`;
+        }
+        return { label, value: e.id };
+      }),
     ];
-  }, [employees]);
+  }, [employees, locations, locationId]);
 
   const openAddDialog = () => {
     setEditingDispatch(null);
@@ -392,6 +461,7 @@ export default function TagTrackingPage() {
                   <TableRow>
                     <TableHead>Tag Number</TableHead>
                     <TableHead>Sent Date</TableHead>
+                    <TableHead>Received Date</TableHead>
                     <TableHead>Assigned To</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead>Matched Bill(s)</TableHead>
@@ -404,7 +474,16 @@ export default function TagTrackingPage() {
                       <TableCell className="font-mono font-bold text-primary">
                         {tag.tagCode}
                       </TableCell>
-                      <TableCell>{tag.sentDate}</TableCell>
+                      <TableCell className="whitespace-nowrap">{tag.sentDate}</TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        {tag.receivedDate ? (
+                          <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                            {tag.receivedDate}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
                       <TableCell className="text-sm text-muted-foreground">
                         {[tag.reservoirName, tag.locationName, tag.officerName]
                           .filter(Boolean)
@@ -460,7 +539,7 @@ export default function TagTrackingPage() {
                   ))}
                   {filteredTags.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={6} className="h-24 text-center text-muted-foreground">
+                      <TableCell colSpan={7} className="h-24 text-center text-muted-foreground">
                         No sent tags found. Click "Add Sent Tag Range" to record dispatched tags.
                       </TableCell>
                     </TableRow>
@@ -490,6 +569,7 @@ export default function TagTrackingPage() {
                   <TableRow>
                     <TableHead>Tag Range</TableHead>
                     <TableHead>Sent Date</TableHead>
+                    <TableHead>Last Received</TableHead>
                     <TableHead>Assigned Reservoir / Center / Officer</TableHead>
                     <TableHead className="text-right">Sent</TableHead>
                     <TableHead className="text-right">Arrived</TableHead>
@@ -504,7 +584,16 @@ export default function TagTrackingPage() {
                       <TableCell className="font-mono font-bold">
                         {b.startTag} → {b.endTag}
                       </TableCell>
-                      <TableCell>{b.sent_date}</TableCell>
+                      <TableCell className="whitespace-nowrap">{b.sent_date}</TableCell>
+                      <TableCell className="whitespace-nowrap">
+                        {b.latestReceivedDate ? (
+                          <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                            {b.latestReceivedDate}
+                          </span>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </TableCell>
                       <TableCell className="text-sm text-muted-foreground">
                         {[b.reservoirs?.name, b.locations?.name, b.employees?.full_name]
                           .filter(Boolean)
@@ -566,7 +655,7 @@ export default function TagTrackingPage() {
                   ))}
                   {batchSummaries.length === 0 && (
                     <TableRow>
-                      <TableCell colSpan={8} className="h-24 text-center text-muted-foreground">
+                      <TableCell colSpan={9} className="h-24 text-center text-muted-foreground">
                         No tag dispatch batches recorded yet.
                       </TableCell>
                     </TableRow>
@@ -663,7 +752,7 @@ export default function TagTrackingPage() {
                 <SearchableSelect
                   options={locationOptions}
                   value={locationId}
-                  onValueChange={setLocationId}
+                  onValueChange={(val) => setLocationId(val || 'none')}
                   placeholder="Select center..."
                 />
               </div>
@@ -675,7 +764,14 @@ export default function TagTrackingPage() {
                 <SearchableSelect
                   options={reservoirOptions}
                   value={reservoirId}
-                  onValueChange={setReservoirId}
+                  onValueChange={(val) => {
+                    const nextRes = val || 'none';
+                    setReservoirId(nextRes);
+                    if (nextRes !== 'none' && (!locationId || locationId === 'none')) {
+                      const found = reservoirs?.find((r) => r.id === nextRes);
+                      if (found?.location_id) setLocationId(found.location_id);
+                    }
+                  }}
                   placeholder="Select reservoir..."
                 />
               </div>
@@ -684,7 +780,7 @@ export default function TagTrackingPage() {
                 <SearchableSelect
                   options={officerOptions}
                   value={officerId}
-                  onValueChange={setOfficerId}
+                  onValueChange={(val) => setOfficerId(val || 'none')}
                   placeholder="Select officer..."
                 />
               </div>

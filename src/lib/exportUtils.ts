@@ -2,16 +2,18 @@ export const exportToCSV = (records: any[], filename: string) => {
   if (!records || !records.length) return;
   
   const headers = [
-    'Date', 'Balance', 'Transfer 1', 'Transfer 2', 'Transfer 3',
+    'Date', 'Center', 'Balance', 'Transfer 1', 'Transfer 2', 'Transfer 3',
     'Ice Quantity', 'Ice (LKR)', 'Fuel (LKR)', 'DAF 1779 (LKR)', 'Food (LKR)', 'Other Ops (LKR)',
     'KG (LKR)', 'Center (LKR)', 'Other Purchasing (LKR)', 
     'Capital (LKR)', 'Spending (LKR)', 'Remainder (LKR)'
   ];
 
   const rows = records.map(r => [
-    r.date, r.balance, r.transfer1, r.transfer2, r.transfer3,
-    r.iceQuantity, r.ice, r.fuel, r.mileage, r.food, r.otherOps,
-    r.purchasingKg, r.purchasingCenter, r.otherPurchasing,
+    r.date || r.entry_date,
+    `"${(r.locationName || r.location_name || r.locations?.name || 'General').replace(/"/g, '""')}"`,
+    r.balance, r.transfer1, r.transfer2, r.transfer3,
+    r.iceQuantity ?? r.ice_quantity, r.ice, r.fuel, r.mileage, r.food, r.otherOps ?? r.other_ops,
+    r.purchasingKg ?? r.purchasing_kg, r.purchasingCenter ?? r.purchasing_center, r.otherPurchasing ?? r.other_purchasing,
     r.capital, r.spending, r.remainder
   ]);
 

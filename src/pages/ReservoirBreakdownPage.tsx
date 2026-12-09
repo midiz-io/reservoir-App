@@ -85,7 +85,7 @@ export default function ReservoirBreakdownPage() {
   const [locationFilter, setLocationFilter] = useState<string>('all');
   const [activityFilter, setActivityFilter] = useState<'all' | 'active_only'>('all');
   const [sortConfig, setSortConfig] = useState<{ key: keyof ReservoirBreakdownRow; dir: 'asc' | 'desc' }>({
-    key: 'outstandingPL',
+    key: 'outstandingKgEq',
     dir: 'desc',
   });
 
@@ -203,11 +203,12 @@ export default function ReservoirBreakdownPage() {
         acc.collectionKg += r.collectionKg;
         acc.collectedPL += r.collectedPL;
         acc.outstandingPL += r.outstandingPL;
+        acc.outstandingKgEq += r.outstandingKgEq;
         acc.totalValue += r.totalValue;
         if (r.plStockedQty > 0 || r.collectionKg > 0) acc.activeCount += 1;
         return acc;
       },
-      { plStockedQty: 0, collectionKg: 0, collectedPL: 0, outstandingPL: 0, totalValue: 0, activeCount: 0 }
+      { plStockedQty: 0, collectionKg: 0, collectedPL: 0, outstandingPL: 0, outstandingKgEq: 0, totalValue: 0, activeCount: 0 }
     );
   }, [filteredRows]);
 
@@ -218,9 +219,9 @@ export default function ReservoirBreakdownPage() {
       .map((r) => ({
         name: r.name.length > 14 ? `${r.name.slice(0, 14)}…` : r.name,
         fullName: r.name,
-        'PL Stocked': Math.round(r.plStockedQty),
-        'Collected PL': Math.round(r.collectedPL),
-        'Outstanding PL': Math.round(r.outstandingPL),
+        'Expected Scampi (kg)': Number((r.plStockedQty / PL_PER_KG).toFixed(2)),
+        'Harvested Scampi Qty (kg)': Number(r.collectionKg.toFixed(2)),
+        'Outstanding Scampi Qty (kg)': Number(r.outstandingKgEq.toFixed(2)),
       }));
   }, [filteredRows]);
 
@@ -324,11 +325,9 @@ export default function ReservoirBreakdownPage() {
     const headers = [
       'Reservoir',
       'Location',
-      'PL Stocked Qty',
-      'Collection Qty (kg)',
-      'Collected PL (1kg=100PL)',
-      'Reservoir Outstanding (PL)',
-      'Outstanding (kg eq.)',
+      'PL Stocked',
+      'Harvested Scampi Quantity (kg)',
+      'Outstanding Scampi Quantity (kg)',
       'Recovery %',
       'Last Stocked Date',
       'Last Collection Date',
@@ -338,8 +337,6 @@ export default function ReservoirBreakdownPage() {
       `"${r.locationName}"`,
       r.plStockedQty,
       r.collectionKg.toFixed(2),
-      Math.round(r.collectedPL),
-      Math.round(r.outstandingPL),
       r.outstandingKgEq.toFixed(2),
       r.recoveryPercent.toFixed(1),
       r.lastStockedDate || '',
@@ -372,7 +369,7 @@ export default function ReservoirBreakdownPage() {
             Reservoir-wise Breakdown
           </h1>
           <p className="text-muted-foreground">
-            Track Reservoir Outstanding, Collection Quantity, and PL Stocked Quantity (1 kg = 100 PL)
+            Track PL Stocked, Harvested Scampi Quantity (kg), and Outstanding Scampi Quantity (kg) (100 PL = 1 kg)
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -399,13 +396,14 @@ export default function ReservoirBreakdownPage() {
           <CardContent className="p-5 flex items-center justify-between">
             <div>
               <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                1. Reservoir Outstanding
+                1. Outstanding Scampi Quantity
               </p>
               <p className="text-2xl font-black text-primary mt-1">
-                {Math.round(totals.outstandingPL).toLocaleString()} <span className="text-sm font-bold">PL</span>
+                {totals.outstandingKgEq.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{' '}
+                <span className="text-sm font-bold">kg</span>
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                ≈ {(totals.outstandingPL / PL_PER_KG).toFixed(1)} kg remaining
+                Remaining expected harvest
               </p>
             </div>
             <div className="p-3 rounded-xl bg-primary/15 text-primary">
@@ -418,14 +416,14 @@ export default function ReservoirBreakdownPage() {
           <CardContent className="p-5 flex items-center justify-between">
             <div>
               <p className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                2. Collection Quantity
+                2. Harvested Scampi Quantity
               </p>
               <p className="text-2xl font-black text-emerald-600 mt-1">
-                {totals.collectionKg.toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 2 })}{' '}
+                {totals.collectionKg.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}{' '}
                 <span className="text-sm font-bold">kg</span>
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                {Math.round(totals.collectedPL).toLocaleString()} PL harvested
+                Approved harvest bills total
               </p>
             </div>
             <div className="p-3 rounded-xl bg-emerald-500/15 text-emerald-600">
@@ -444,7 +442,7 @@ export default function ReservoirBreakdownPage() {
                 {Math.round(totals.plStockedQty).toLocaleString()} <span className="text-sm font-bold">PL</span>
               </p>
               <p className="text-xs text-muted-foreground mt-0.5">
-                Across {totals.activeCount} active reservoirs
+                ≈ {(totals.plStockedQty / PL_PER_KG).toFixed(1)} kg across {totals.activeCount} active reservoirs
               </p>
             </div>
             <div className="p-3 rounded-xl bg-amber-500/15 text-amber-600">
@@ -521,8 +519,8 @@ export default function ReservoirBreakdownPage() {
       {chartData.length > 0 && (
         <Card>
           <CardHeader>
-            <CardTitle>Reservoir PL Stocked vs Collected vs Outstanding</CardTitle>
-            <CardDescription>Top reservoirs comparing stocked PL, harvested PL (1 kg = 100 PL), and outstanding balance</CardDescription>
+            <CardTitle>Reservoir Expected vs Harvested vs Outstanding Scampi (kg)</CardTitle>
+            <CardDescription>Top reservoirs comparing expected scampi (PL Stocked ÷ 100), harvested scampi quantity (kg), and outstanding scampi quantity (kg)</CardDescription>
           </CardHeader>
           <CardContent className="h-80">
             <ResponsiveContainer width="100%" height="100%">
@@ -532,9 +530,9 @@ export default function ReservoirBreakdownPage() {
                 <YAxis tick={{ fontSize: 11 }} />
                 <RechartsTooltip />
                 <Legend />
-                <Bar dataKey="PL Stocked" fill="#f59e0b" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="Collected PL" fill="#10b981" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="Outstanding PL" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="Expected Scampi (kg)" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="Harvested Scampi Qty (kg)" fill="#10b981" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="Outstanding Scampi Qty (kg)" fill="#3b82f6" radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </CardContent>
@@ -546,7 +544,7 @@ export default function ReservoirBreakdownPage() {
         <CardHeader>
           <CardTitle>Reservoir-wise Breakdown Table</CardTitle>
           <CardDescription>
-            Outstanding = PL Stocked − Collected PL (Collection kg × 100)
+            Outstanding Scampi Quantity (kg) = (PL Stocked ÷ 100) − Harvested Scampi Quantity (kg)
           </CardDescription>
         </CardHeader>
         <CardContent className="p-0 overflow-x-auto">
@@ -566,13 +564,12 @@ export default function ReservoirBreakdownPage() {
                 </TableHead>
                 <TableHead className="text-right">
                   <Button variant="ghost" onClick={() => toggleSort('collectionKg')} className="px-0 font-bold ml-auto">
-                    Collection Qty (kg) <ArrowUpDown className="ml-1.5 h-3.5 w-3.5" />
+                    Harvested Scampi Quantity (kg) <ArrowUpDown className="ml-1.5 h-3.5 w-3.5" />
                   </Button>
                 </TableHead>
-                <TableHead className="text-right">Collected PL</TableHead>
                 <TableHead className="text-right">
-                  <Button variant="ghost" onClick={() => toggleSort('outstandingPL')} className="px-0 font-bold ml-auto">
-                    Outstanding (PL) <ArrowUpDown className="ml-1.5 h-3.5 w-3.5" />
+                  <Button variant="ghost" onClick={() => toggleSort('outstandingKgEq')} className="px-0 font-bold ml-auto">
+                    Outstanding Scampi Quantity (kg) <ArrowUpDown className="ml-1.5 h-3.5 w-3.5" />
                   </Button>
                 </TableHead>
                 <TableHead className="w-36">Recovery</TableHead>
@@ -597,15 +594,12 @@ export default function ReservoirBreakdownPage() {
                   <TableCell className="text-right font-mono font-bold text-emerald-600">
                     {row.collectionKg.toFixed(2)} kg
                   </TableCell>
-                  <TableCell className="text-right font-mono text-muted-foreground">
-                    {Math.round(row.collectedPL).toLocaleString()}
-                  </TableCell>
                   <TableCell className="text-right">
                     <Badge
-                      variant={row.outstandingPL > 0 ? 'default' : row.outstandingPL < 0 ? 'destructive' : 'secondary'}
+                      variant={row.outstandingKgEq > 0 ? 'default' : row.outstandingKgEq < 0 ? 'destructive' : 'secondary'}
                       className="font-mono font-bold"
                     >
-                      {Math.round(row.outstandingPL).toLocaleString()} PL
+                      {row.outstandingKgEq.toFixed(2)} kg
                     </Badge>
                   </TableCell>
                   <TableCell>
@@ -644,7 +638,7 @@ export default function ReservoirBreakdownPage() {
               ))}
               {filteredRows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={8} className="h-24 text-center text-muted-foreground">
+                  <TableCell colSpan={7} className="h-24 text-center text-muted-foreground">
                     No reservoirs match the current filter.
                   </TableCell>
                 </TableRow>
@@ -751,9 +745,9 @@ export default function ReservoirBreakdownPage() {
                   <Badge variant="outline">{historyReservoir.locationName}</Badge>
                 </DialogTitle>
                 <DialogDescription>
-                  PL Stocked: {Math.round(historyReservoir.plStockedQty).toLocaleString()} PL | Collected:{' '}
-                  {historyReservoir.collectionKg.toFixed(2)} kg ({Math.round(historyReservoir.collectedPL).toLocaleString()} PL) | Outstanding:{' '}
-                  {Math.round(historyReservoir.outstandingPL).toLocaleString()} PL
+                  PL Stocked: {Math.round(historyReservoir.plStockedQty).toLocaleString()} PL | Harvested Scampi:{' '}
+                  {historyReservoir.collectionKg.toFixed(2)} kg | Outstanding Scampi:{' '}
+                  {historyReservoir.outstandingKgEq.toFixed(2)} kg
                 </DialogDescription>
               </DialogHeader>
 
