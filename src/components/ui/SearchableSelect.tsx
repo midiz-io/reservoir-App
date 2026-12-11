@@ -1,20 +1,7 @@
 import * as React from "react";
-import { Check, ChevronsUpDown } from "lucide-react";
+import { Check, ChevronsUpDown, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import {
-    Command,
-    CommandEmpty,
-    CommandGroup,
-    CommandInput,
-    CommandItem,
-    CommandList,
-} from "@/components/ui/command";
-import {
-    Popover,
-    PopoverContent,
-    PopoverTrigger,
-} from "@/components/ui/popover";
 
 interface SearchableSelectProps {
     options: { label: string; value: string }[];
@@ -36,65 +23,186 @@ export function SearchableSelect({
     disabled = false,
 }: SearchableSelectProps) {
     const [open, setOpen] = React.useState(false);
+    const [search, setSearch] = React.useState("");
+    const [highlightedIndex, setHighlightedIndex] = React.useState(0);
 
-    const selectedOption = options.find((option) => option.value === value);
+    const containerRef = React.useRef<HTMLDivElement>(null);
+    const searchInputRef = React.useRef<HTMLInputElement>(null);
+    const listRef = React.useRef<HTMLDivElement>(null);
 
-    const handlePick = (nextValue: string) => {
-        onValueChange(nextValue === value ? "" : nextValue);
+    const selectedOption = React.useMemo(
+        () => options.find((option) => option.value === value),
+        [options, value]
+    );
+
+    const filteredOptions = React.useMemo(() => {
+        const q = search.trim().toLowerCase();
+        if (!q) return options;
+        return options.filter((opt) => opt.label.toLowerCase().includes(q));
+    }, [options, search]);
+
+    // Reset search & highlight when opening/closing
+    React.useEffect(() => {
+        if (open) {
+            setSearch("");
+            const currentIdx = options.findIndex((o) => o.value === value);
+            setHighlightedIndex(currentIdx >= 0 ? currentIdx : 0);
+            // Focus search input after paint (works cleanly inside Radix Dialogs too)
+            const id = requestAnimationFrame(() => {
+                searchInputRef.current?.focus();
+            });
+            return () => cancelAnimationFrame(id);
+        }
+    }, [open, options, value]);
+
+    // Reset highlight when filtered options change
+    React.useEffect(() => {
+        setHighlightedIndex(0);
+    }, [search]);
+
+    // Close when clicking outside this component
+    React.useEffect(() => {
+        if (!open) return;
+
+        const handlePointerDownOutside = (event: MouseEvent | TouchEvent) => {
+            if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+                setOpen(false);
+            }
+        };
+
+        document.addEventListener("mousedown", handlePointerDownOutside, true);
+        document.addEventListener("touchstart", handlePointerDownOutside, true);
+        return () => {
+            document.removeEventListener("mousedown", handlePointerDownOutside, true);
+            document.removeEventListener("touchstart", handlePointerDownOutside, true);
+        };
+    }, [open]);
+
+    const handleSelect = (nextValue: string) => {
+        onValueChange(nextValue);
         setOpen(false);
+        setSearch("");
+    };
+
+    const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+        if (e.key === "ArrowDown") {
+            e.preventDefault();
+            setHighlightedIndex((prev) =>
+                filteredOptions.length === 0 ? 0 : (prev + 1) % filteredOptions.length
+            );
+        } else if (e.key === "ArrowUp") {
+            e.preventDefault();
+            setHighlightedIndex((prev) =>
+                filteredOptions.length === 0
+                    ? 0
+                    : (prev - 1 + filteredOptions.length) % filteredOptions.length
+            );
+        } else if (e.key === "Enter") {
+            e.preventDefault();
+            const item = filteredOptions[highlightedIndex];
+            if (item) {
+                handleSelect(item.value);
+            }
+        } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen(false);
+        }
     };
 
     return (
-        <Popover open={open} onOpenChange={setOpen} modal={true}>
-            <PopoverTrigger asChild>
-                <Button
-                    type="button"
-                    variant="outline"
-                    role="combobox"
-                    aria-expanded={open}
-                    className={cn("w-full justify-between font-normal text-left", className)}
-                    disabled={disabled}
-                >
-                    <span className="truncate">
-                        {selectedOption ? selectedOption.label : placeholder}
-                    </span>
-                    <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
-                </Button>
-            </PopoverTrigger>
-            <PopoverContent
-                className="w-[var(--radix-popover-trigger-width)] min-w-[220px] p-0 z-[100] pointer-events-auto"
-                align="start"
-                onOpenAutoFocus={(e) => e.preventDefault()}
+        <div ref={containerRef} className="relative w-full">
+            <Button
+                type="button"
+                variant="outline"
+                role="combobox"
+                aria-expanded={open}
+                onClick={() => !disabled && setOpen((prev) => !prev)}
+                className={cn("w-full justify-between font-normal text-left", className)}
+                disabled={disabled}
             >
-                <Command>
-                    <CommandInput placeholder={placeholder} />
-                    <CommandList
-                        className="max-h-[260px] overflow-y-auto pointer-events-auto"
+                <span className={cn("truncate", !selectedOption && "text-muted-foreground")}>
+                    {selectedOption ? selectedOption.label : placeholder}
+                </span>
+                <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+            </Button>
+
+            {open && (
+                <div
+                    className="absolute left-0 right-0 top-full mt-1 z-[999] rounded-md border bg-popover text-popover-foreground shadow-xl overflow-hidden"
+                    onWheel={(e) => e.stopPropagation()}
+                >
+                    <div className="flex items-center border-b px-3 bg-background">
+                        <Search className="mr-2 h-4 w-4 shrink-0 text-muted-foreground" />
+                        <input
+                            ref={searchInputRef}
+                            type="text"
+                            value={search}
+                            onChange={(e) => setSearch(e.target.value)}
+                            onKeyDown={handleKeyDown}
+                            placeholder={placeholder}
+                            className="flex h-10 w-full bg-transparent py-2 text-sm outline-none placeholder:text-muted-foreground"
+                        />
+                        {search && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setSearch("");
+                                    searchInputRef.current?.focus();
+                                }}
+                                className="p-1 text-muted-foreground hover:text-foreground"
+                                aria-label="Clear search"
+                            >
+                                <X className="h-3.5 w-3.5" />
+                            </button>
+                        )}
+                    </div>
+
+                    <div
+                        ref={listRef}
+                        role="listbox"
+                        className="max-h-60 overflow-y-auto p-1"
                         onWheel={(e) => e.stopPropagation()}
                     >
-                        <CommandEmpty>{emptyMessage}</CommandEmpty>
-                        <CommandGroup>
-                            {options.map((option) => (
-                                <CommandItem
-                                    key={option.value}
-                                    value={`${option.label} ${option.value}`}
-                                    className="cursor-pointer pointer-events-auto"
-                                    onMouseDown={(e) => e.preventDefault()}
-                                    onSelect={() => handlePick(option.value)}
-                                >
-                                    <Check
+                        {filteredOptions.length === 0 ? (
+                            <div className="py-6 text-center text-sm text-muted-foreground">
+                                {emptyMessage}
+                            </div>
+                        ) : (
+                            filteredOptions.map((option, idx) => {
+                                const isSelected = option.value === value;
+                                const isHighlighted = idx === highlightedIndex;
+                                return (
+                                    <button
+                                        key={`${option.value}-${idx}`}
+                                        type="button"
+                                        role="option"
+                                        aria-selected={isSelected}
+                                        onMouseEnter={() => setHighlightedIndex(idx)}
+                                        onClick={() => handleSelect(option.value)}
                                         className={cn(
-                                            "mr-2 h-4 w-4 shrink-0",
-                                            value === option.value ? "opacity-100" : "opacity-0"
+                                            "relative flex w-full cursor-pointer select-none items-center rounded-sm px-2.5 py-2 text-sm text-left outline-none transition-colors",
+                                            isHighlighted
+                                                ? "bg-primary text-primary-foreground"
+                                                : isSelected
+                                                    ? "bg-accent text-accent-foreground font-medium"
+                                                    : "hover:bg-accent hover:text-accent-foreground"
                                         )}
-                                    />
-                                    <span className="truncate">{option.label}</span>
-                                </CommandItem>
-                            ))}
-                        </CommandGroup>
-                    </CommandList>
-                </Command>
-            </PopoverContent>
-        </Popover>
+                                    >
+                                        <Check
+                                            className={cn(
+                                                "mr-2 h-4 w-4 shrink-0",
+                                                isSelected ? "opacity-100" : "opacity-0"
+                                            )}
+                                        />
+                                        <span className="truncate">{option.label}</span>
+                                    </button>
+                                );
+                            })
+                        )}
+                    </div>
+                </div>
+            )}
+        </div>
     );
 }

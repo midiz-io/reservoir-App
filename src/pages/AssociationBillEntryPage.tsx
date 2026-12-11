@@ -924,12 +924,7 @@ export default function AssociationBillEntryPage() {
                                   onFocus={() => setActiveRowIndex(idx)}
                                   inputMode="decimal"
                                   placeholder="0"
-                                  readOnly={!!findCatalogPriceItem(catalog, it.description, reservoirId)}
-                                  className={
-                                    findCatalogPriceItem(catalog, it.description, reservoirId)
-                                      ? "bg-muted px-2.5 h-11 font-mono font-bold"
-                                      : "px-2.5 h-11 font-mono font-bold"
-                                  }
+                                  className="px-2.5 h-11 font-mono font-bold bg-background"
                                 />
                               </TableCell>
                               <TableCell className="px-2 text-right font-bold text-lg text-primary whitespace-nowrap">
@@ -1029,12 +1024,7 @@ export default function AssociationBillEntryPage() {
                                 onFocus={() => setActiveRowIndex(idx)}
                                 inputMode="decimal"
                                 placeholder="0"
-                                readOnly={!!findCatalogPriceItem(catalog, it.description, reservoirId)}
-                                className={
-                                  findCatalogPriceItem(catalog, it.description, reservoirId)
-                                    ? "bg-muted font-mono font-bold h-11"
-                                    : "bg-background font-mono font-bold h-11"
-                                }
+                                className="bg-background font-mono font-bold h-11"
                               />
                             </div>
                           </div>

@@ -1,20 +1,31 @@
 import { useMemo, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
-import { Loader2, Search, Plus, Trash2, Edit, PlusCircle, Tag, Droplets, MapPin } from 'lucide-react';
-import { usePriceCatalog, useCreatePriceCatalogItems, useUpdatePriceCatalogItem, useDeletePriceCatalogItem, PriceCatalogItem } from '@/hooks/usePriceCatalog';
+import { Badge } from '@/components/ui/badge';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Loader2, Search, Plus, Trash2, Edit, PlusCircle, Tag, MapPin } from 'lucide-react';
+import {
+    usePriceCatalog,
+    useCreatePriceCatalogItems,
+    useUpdatePriceCatalogItem,
+    useDeletePriceCatalogItem,
+    PriceCatalogItem,
+} from '@/hooks/usePriceCatalog';
 import { useReservoirs } from '@/hooks/useReservoirs';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
+import { MASTER_GRADING_OPTIONS } from '@/lib/gradingUtils';
 import { toast } from 'sonner';
 
 export default function PricesItemsPage() {
     const [searchQuery, setSearchQuery] = useState('');
+    const [viewMode, setViewMode] = useState<'all' | 'priced_only'>('all');
+
     const { data: catalog, isLoading: isLoadingCatalog } = usePriceCatalog();
-    const { data: reservoirs } = useReservoirs();
+    const { data: reservoirs, isLoading: isLoadingReservoirs } = useReservoirs();
 
     const createItems = useCreatePriceCatalogItems();
     const updateItem = useUpdatePriceCatalogItem();
@@ -37,24 +48,19 @@ export default function PricesItemsPage() {
     const reservoirOptions = useMemo(() => {
         const options = [{ label: 'General / All Reservoirs', value: 'all' }];
         if (reservoirs) {
-            reservoirs.forEach(r => {
-                options.push({ label: r.name, value: r.id });
+            const sorted = [...reservoirs].sort((a, b) => a.name.localeCompare(b.name));
+            sorted.forEach((r) => {
+                options.push({
+                    label: r.locations?.name ? `${r.name} (${r.locations.name})` : r.name,
+                    value: r.id,
+                });
             });
         }
         return options;
     }, [reservoirs]);
 
-    const filteredCatalog = useMemo(() => {
-        const q = searchQuery.toLowerCase().trim();
-        if (!q) return catalog || [];
-
-        return (catalog || []).filter((item) =>
-            item.item_description.toLowerCase().includes(q) ||
-            (item.reservoirs as any)?.name?.toLowerCase().includes(q)
-        );
-    }, [catalog, searchQuery]);
-
-    const groupedCatalog = useMemo(() => {
+    // Build groups covering General + ALL added reservoirs + any catalog items
+    const allGroups = useMemo(() => {
         const groups: Record<string, {
             id: string;
             name: string;
@@ -62,15 +68,35 @@ export default function PricesItemsPage() {
             items: PriceCatalogItem[];
         }> = {};
 
-        filteredCatalog.forEach(item => {
+        // 1. Always include General group
+        groups['general'] = {
+            id: 'general',
+            name: 'General (All Reservoirs)',
+            location: 'All Centers',
+            items: [],
+        };
+
+        // 2. Include EVERY added reservoir so newly added reservoirs are always visible & searchable
+        (reservoirs || []).forEach((res) => {
+            groups[res.id] = {
+                id: res.id,
+                name: res.name,
+                location: res.locations?.name || undefined,
+                items: [],
+            };
+        });
+
+        // 3. Attach catalog price items into their respective group
+        (catalog || []).forEach((item) => {
             const resId = item.reservoir_id || 'general';
             if (!groups[resId]) {
-                const reservoir = reservoirs?.find(r => r.id === item.reservoir_id);
+                const reservoir = reservoirs?.find((r) => r.id === item.reservoir_id);
+                const joinedResName = (item as any).reservoirs?.name;
                 groups[resId] = {
                     id: resId,
-                    name: reservoir?.name || 'General (All Reservoirs)',
-                    location: (reservoir as any)?.locations?.name,
-                    items: []
+                    name: reservoir?.name || joinedResName || 'General (All Reservoirs)',
+                    location: reservoir?.locations?.name || undefined,
+                    items: [],
                 };
             }
             groups[resId].items.push(item);
@@ -79,11 +105,38 @@ export default function PricesItemsPage() {
         return Object.values(groups).sort((a, b) => {
             if (a.id === 'general') return -1;
             if (b.id === 'general') return 1;
+            // Show reservoirs with custom prices first, then remaining reservoirs alphabetically
+            const aHas = a.items.length > 0 ? 0 : 1;
+            const bHas = b.items.length > 0 ? 0 : 1;
+            if (aHas !== bHas) return aHas - bHas;
             return a.name.localeCompare(b.name);
         });
-    }, [filteredCatalog, reservoirs]);
+    }, [catalog, reservoirs]);
 
-    const handleOpenDialog = (item?: PriceCatalogItem) => {
+    const pricedGroupCount = useMemo(
+        () => allGroups.filter((g) => g.items.length > 0).length,
+        [allGroups]
+    );
+
+    const groupedCatalog = useMemo(() => {
+        const q = searchQuery.toLowerCase().trim();
+
+        return allGroups.filter((group) => {
+            if (viewMode === 'priced_only' && group.items.length === 0) {
+                return false;
+            }
+            if (!q) return true;
+
+            const nameMatch = group.name.toLowerCase().includes(q);
+            const locMatch = (group.location || '').toLowerCase().includes(q);
+            const itemMatch = group.items.some((it) =>
+                it.item_description.toLowerCase().includes(q)
+            );
+            return nameMatch || locMatch || itemMatch;
+        });
+    }, [allGroups, searchQuery, viewMode]);
+
+    const handleOpenDialog = (item?: PriceCatalogItem, preselectedReservoirId?: string) => {
         if (item) {
             setEditingItem(item);
             const match = item.item_description.match(/(.*) \((.*)\)$/);
@@ -108,7 +161,7 @@ export default function PricesItemsPage() {
                 item_description: '',
                 unit: '',
                 unit_price: '',
-                reservoir_id: 'all',
+                reservoir_id: preselectedReservoirId || 'all',
             });
             setPreviewItems([]);
         }
@@ -125,7 +178,7 @@ export default function PricesItemsPage() {
             ? `${formData.item_description} (${formData.unit})`
             : formData.item_description;
 
-        const reservoir_id = formData.reservoir_id === 'all' ? null : formData.reservoir_id;
+        const reservoir_id = !formData.reservoir_id || formData.reservoir_id === 'all' ? null : formData.reservoir_id;
 
         try {
             const newItem = {
@@ -176,7 +229,7 @@ export default function PricesItemsPage() {
             const data = {
                 item_description: description,
                 unit_price: parseFloat(formData.unit_price),
-                reservoir_id: formData.reservoir_id === 'all' ? null : formData.reservoir_id,
+                reservoir_id: !formData.reservoir_id || formData.reservoir_id === 'all' ? null : formData.reservoir_id,
             };
 
             try {
@@ -209,7 +262,7 @@ export default function PricesItemsPage() {
             <div className="flex items-center justify-between mb-6">
                 <div>
                     <h1 className="text-2xl font-display font-bold text-foreground">Prices and Items</h1>
-                    <p className="text-muted-foreground">Manage standard prices and item data</p>
+                    <p className="text-muted-foreground">Manage standard prices and item data for all reservoirs</p>
                 </div>
                 <Button
                     onClick={() => handleOpenDialog()}
@@ -224,22 +277,36 @@ export default function PricesItemsPage() {
                 <div className="flex items-center justify-between gap-4 flex-wrap">
                     <div>
                         <CardTitle>Standard Price List</CardTitle>
-                        <CardDescription>Master list of standard items and unit prices grouped by reservoir.</CardDescription>
+                        <CardDescription>
+                            Master list of standard items and unit prices grouped by reservoir ({allGroups.length - 1} reservoirs).
+                        </CardDescription>
                     </div>
-                    <div className="relative w-full sm:w-72">
-                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                        <Input
-                            placeholder="Search catalog..."
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            className="pl-10 h-11 shadow-sm"
-                        />
+                    <div className="flex items-center gap-3 flex-wrap w-full sm:w-auto">
+                        <Tabs value={viewMode} onValueChange={(v) => setViewMode(v as 'all' | 'priced_only')}>
+                            <TabsList>
+                                <TabsTrigger value="all">
+                                    All Reservoirs ({allGroups.length})
+                                </TabsTrigger>
+                                <TabsTrigger value="priced_only">
+                                    With Prices ({pricedGroupCount})
+                                </TabsTrigger>
+                            </TabsList>
+                        </Tabs>
+                        <div className="relative w-full sm:w-72">
+                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                            <Input
+                                placeholder="Search reservoir, center, item..."
+                                value={searchQuery}
+                                onChange={(e) => setSearchQuery(e.target.value)}
+                                className="pl-10 h-11 shadow-sm"
+                            />
+                        </div>
                     </div>
                 </div>
             </CardHeader>
 
             <div className="mt-4">
-                {isLoadingCatalog ? (
+                {isLoadingCatalog || isLoadingReservoirs ? (
                     <div className="flex items-center justify-center py-12">
                         <Loader2 className="h-8 w-8 animate-spin text-primary" />
                     </div>
@@ -259,71 +326,83 @@ export default function PricesItemsPage() {
                             <Card
                                 key={group.id}
                                 className="flex flex-col h-full group hover:shadow-xl transition-all animate-slide-up bg-card overflow-hidden border-2 border-border/60 hover:border-primary/30"
-                                style={{ animationDelay: `${index * 50}ms` }}
+                                style={{ animationDelay: `${Math.min(index, 12) * 35}ms` }}
                             >
                                 <CardHeader className="pb-6 border-b border-border/40 bg-muted/10">
-                                    <div className="space-y-1">
-                                        <CardTitle className="text-2xl font-bold tracking-tight text-foreground">{group.name}</CardTitle>
-                                        <div className="flex items-center gap-1.5 text-sm text-muted-foreground font-medium">
-                                            <MapPin className="h-4 w-4 text-primary" />
-                                            {group.location || 'All Centers'}
+                                    <div className="flex items-start justify-between gap-2">
+                                        <div className="space-y-1">
+                                            <CardTitle className="text-2xl font-bold tracking-tight text-foreground">{group.name}</CardTitle>
+                                            <div className="flex items-center gap-1.5 text-sm text-muted-foreground font-medium">
+                                                <MapPin className="h-4 w-4 text-primary" />
+                                                {group.location || 'All Centers'}
+                                            </div>
                                         </div>
+                                        <Badge variant={group.items.length > 0 ? 'default' : 'secondary'} className="shrink-0">
+                                            {group.items.length > 0
+                                                ? `${group.items.length} ${group.items.length === 1 ? 'price' : 'prices'}`
+                                                : 'Default prices'}
+                                        </Badge>
                                     </div>
                                 </CardHeader>
                                 <CardContent className="pt-8 pb-8 flex-grow">
-                                    <div className="space-y-5">
-                                        {group.items.map((item) => (
-                                            <div key={item.id} className="flex items-center justify-between group/item">
-                                                <div className="flex items-center gap-4 flex-grow">
-                                                    <span className="font-semibold text-lg text-foreground min-w-[150px]">{item.item_description}</span>
-                                                    <div className="h-px bg-border/40 flex-grow border-dotted border-t-2"></div>
-                                                    <span className="font-black text-xl text-primary whitespace-nowrap">
-                                                        <span className="text-xs uppercase tracking-tighter mr-1 font-bold">LKR</span>
-                                                        {Number(item.unit_price).toFixed(2)}
-                                                    </span>
+                                    {group.items.length === 0 ? (
+                                        <div className="text-center py-6 px-4 rounded-xl border border-dashed bg-muted/10 text-muted-foreground space-y-1">
+                                            <p className="text-sm font-medium">No custom prices set for this reservoir yet.</p>
+                                            <p className="text-xs">Uses General prices unless you add specific prices below.</p>
+                                        </div>
+                                    ) : (
+                                        <div className="space-y-5">
+                                            {group.items.map((item) => (
+                                                <div key={item.id} className="flex items-center justify-between group/item">
+                                                    <div className="flex items-center gap-4 flex-grow">
+                                                        <span className="font-semibold text-lg text-foreground min-w-[150px]">{item.item_description}</span>
+                                                        <div className="h-px bg-border/40 flex-grow border-dotted border-t-2"></div>
+                                                        <span className="font-black text-xl text-primary whitespace-nowrap">
+                                                            <span className="text-xs uppercase tracking-tighter mr-1 font-bold">LKR</span>
+                                                            {Number(item.unit_price).toFixed(2)}
+                                                        </span>
+                                                    </div>
+                                                    <div className="ml-6 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover/item:opacity-100 transition-opacity">
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            className="h-8 w-8 rounded-full hover:bg-primary/10 hover:text-primary transition-colors"
+                                                            onClick={() => handleOpenDialog(item)}
+                                                            title="Edit Price"
+                                                        >
+                                                            <Edit className="h-4 w-4" />
+                                                        </Button>
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            className="h-8 w-8 rounded-full hover:bg-destructive/10 hover:text-destructive transition-colors"
+                                                            onClick={() => handleDelete(item.id)}
+                                                            title="Delete Item"
+                                                        >
+                                                            <Trash2 className="h-4 w-4" />
+                                                        </Button>
+                                                    </div>
                                                 </div>
-                                                <div className="ml-6 flex items-center gap-1 opacity-0 group-hover/item:opacity-100 transition-opacity">
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="icon"
-                                                        className="h-8 w-8 rounded-full hover:bg-primary/10 hover:text-primary transition-colors"
-                                                        onClick={() => handleOpenDialog(item)}
-                                                        title="Edit Price"
-                                                    >
-                                                        <Edit className="h-4 w-4" />
-                                                    </Button>
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="icon"
-                                                        className="h-8 w-8 rounded-full hover:bg-destructive/10 hover:text-destructive transition-colors"
-                                                        onClick={() => handleDelete(item.id)}
-                                                        title="Delete Item"
-                                                    >
-                                                        <Trash2 className="h-4 w-4" />
-                                                    </Button>
-                                                </div>
-                                            </div>
-                                        ))}
-                                    </div>
+                                            ))}
+                                        </div>
+                                    )}
                                 </CardContent>
                                 <div className="mt-auto border-t border-border/40 p-4 grid grid-cols-2 gap-4 bg-muted/10">
                                     <Button
                                         variant="outline"
                                         className="w-full font-bold h-11 border-2 border-primary/20 hover:bg-primary/5 hover:border-primary/40 text-primary transition-all active:scale-95"
-                                        onClick={() => {
-                                            setFormData(prev => ({ ...prev, reservoir_id: group.id === 'general' ? 'all' : group.id }));
-                                            handleOpenDialog(undefined);
-                                        }}
+                                        onClick={() => handleOpenDialog(undefined, group.id === 'general' ? 'all' : group.id)}
                                     >
-                                        <Edit className="h-4 w-4 mr-2" />
-                                        Edit Details
+                                        <Plus className="h-4 w-4 mr-2" />
+                                        Add Price
                                     </Button>
                                     <Button
                                         variant="outline"
+                                        disabled={group.items.length === 0}
                                         className="w-full font-bold h-11 border-2 border-destructive/20 text-destructive hover:bg-destructive/5 hover:border-destructive/40 transition-all active:scale-95"
                                         onClick={() => {
                                             if (confirm(`Are you sure you want to delete all prices for ${group.name}?`)) {
-                                                group.items.forEach(it => deleteItem.mutate(it.id));
+                                                group.items.forEach((it) => deleteItem.mutate(it.id));
                                             }
                                         }}
                                     >
@@ -342,7 +421,9 @@ export default function PricesItemsPage() {
                     <DialogHeader>
                         <DialogTitle>{editingItem ? 'Edit Catalog Item' : 'Add New Catalog Item'}</DialogTitle>
                         <DialogDescription>
-                            {editingItem ? 'Update the standard price for this item.' : 'Add items to the price catalog. Selected reservoir applies to all items added.'}
+                            {editingItem
+                                ? 'Update the standard price for this item.'
+                                : 'Add items to the price catalog. Selected reservoir applies to all items added.'}
                         </DialogDescription>
                     </DialogHeader>
 
@@ -353,7 +434,7 @@ export default function PricesItemsPage() {
                                 <SearchableSelect
                                     options={reservoirOptions}
                                     value={formData.reservoir_id || 'all'}
-                                    onValueChange={(v) => setFormData({ ...formData, reservoir_id: v })}
+                                    onValueChange={(v) => setFormData({ ...formData, reservoir_id: v || 'all' })}
                                     disabled={!!editingItem}
                                     placeholder="Search Reservoir..."
                                     emptyMessage="No reservoir found."
@@ -368,11 +449,17 @@ export default function PricesItemsPage() {
                                     <Label htmlFor="item" className="text-xs uppercase text-muted-foreground font-semibold">Item</Label>
                                     <Input
                                         id="item"
+                                        list="master-gradings-list"
                                         value={formData.item_description}
                                         onChange={(e) => setFormData({ ...formData, item_description: e.target.value })}
-                                        placeholder="Small Fish"
+                                        placeholder="e.g. 250 Up"
                                         className="h-10"
                                     />
+                                    <datalist id="master-gradings-list">
+                                        {MASTER_GRADING_OPTIONS.map((g) => (
+                                            <option key={g} value={g} />
+                                        ))}
+                                    </datalist>
                                 </div>
                                 <div className="col-span-3 space-y-2">
                                     <Label htmlFor="unit_input" className="text-xs uppercase text-muted-foreground font-semibold">Unit</Label>
