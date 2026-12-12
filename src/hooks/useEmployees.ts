@@ -128,11 +128,21 @@ export function useUpdateEmployee() {
   });
 }
 
+export type DeleteEmployeeInput =
+  | string
+  | {
+      id: string;
+      reassignToEmployeeId?: string | null;
+    };
+
 export function useDeleteEmployee() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (id: string) => {
+    mutationFn: async (input: DeleteEmployeeInput) => {
+      const id = typeof input === 'string' ? input : input.id;
+      const reassignToEmployeeId = typeof input === 'string' ? null : (input.reassignToEmployeeId || null);
+
       // First, get the employee to find their user_id
       const { data: employee, error: fetchError } = await db
         .from('employees')
@@ -142,13 +152,60 @@ export function useDeleteEmployee() {
 
       if (fetchError) throw fetchError;
 
-      // Delete the employee record from the database first
-      const { error: deleteError } = await db
-        .from('employees')
-        .delete()
-        .eq('id', id);
+      // 1. Prefer safe SECURITY DEFINER RPC (handles bill/tag/entry reassignment or safe unlinking)
+      const { error: rpcError } = await db.rpc('admin_delete_or_merge_employee', {
+        _employee_id: id,
+        _reassign_to_employee_id: reassignToEmployeeId,
+      });
 
-      if (deleteError) throw deleteError;
+      if (rpcError) {
+        const rpcMsg = String(rpcError.message || '').toLowerCase();
+        const isMissingRpc =
+          rpcError.code === 'PGRST202' ||
+          rpcError.code === '42883' ||
+          rpcMsg.includes('could not find the function') ||
+          rpcMsg.includes('does not exist');
+
+        if (!isMissingRpc) {
+          throw rpcError;
+        }
+
+        // Fallback if migration hasn't been executed yet:
+        // Reassign linked records directly when a replacement employee was chosen
+        if (reassignToEmployeeId) {
+          const { error: billMoveErr } = await db
+            .from('association_bills')
+            .update({ field_officer_employee_id: reassignToEmployeeId })
+            .eq('field_officer_employee_id', id);
+          if (billMoveErr) throw billMoveErr;
+
+          // Best-effort move for tag_dispatches & data_entries
+          await db
+            .from('tag_dispatches')
+            .update({ field_officer_employee_id: reassignToEmployeeId })
+            .eq('field_officer_employee_id', id);
+          await db
+            .from('data_entries')
+            .update({ employee_id: reassignToEmployeeId })
+            .eq('employee_id', id);
+        }
+
+        // Delete the employee record from the database
+        const { error: deleteError } = await db
+          .from('employees')
+          .delete()
+          .eq('id', id);
+
+        if (deleteError) {
+          const errMsg = String(deleteError.message || '');
+          if (deleteError.code === '23503' || errMsg.includes('association_bills_field_officer_employee_id_fkey')) {
+            throw new Error(
+              'This employee has linked harvest bills. Choose another employee to transfer their bills to, or run the latest SQL migration (20261212120000_fix_employee_delete_fk.sql).'
+            );
+          }
+          throw deleteError;
+        }
+      }
 
       // Also delete the associated auth user if user_id exists
       if (employee?.user_id) {
@@ -171,6 +228,8 @@ export function useDeleteEmployee() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['employees'] });
+      queryClient.invalidateQueries({ queryKey: ['association_bills'] });
+      queryClient.invalidateQueries({ queryKey: ['tag_dispatches'] });
     },
   });
 }

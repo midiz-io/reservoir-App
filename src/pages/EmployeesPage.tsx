@@ -25,9 +25,13 @@ import {
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { Label } from '@/components/ui/label';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -60,6 +64,8 @@ export default function EmployeesPage() {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
   const [duplicateInspectorOpen, setDuplicateInspectorOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<EmployeeWithRole | null>(null);
+  const [reassignTargetId, setReassignTargetId] = useState<string>('none');
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(null);
   const [sessionPasswords, setSessionPasswords] = useState<Record<string, { current?: string, updated?: string }>>({});
 
@@ -156,13 +162,67 @@ export default function EmployeesPage() {
 
   console.log('Active Count:', activeCount, 'Inactive Count:', inactiveCount);
 
-  const handleDelete = async (id: string) => {
+  const deleteTargetBillCount = useMemo(() => {
+    if (!deleteTarget || !bills) return 0;
+    return bills.filter((b: any) => b.field_officer_employee_id === deleteTarget.id).length;
+  }, [deleteTarget, bills]);
+
+  const reassignEmployeeOptions = useMemo(() => {
+    if (!employees || !deleteTarget) return [];
+    const locMap = new Map<string, string>();
+    (locations || []).forEach((l) => locMap.set(l.id, l.name));
+
+    const others = (employees as EmployeeWithRole[])
+      .filter((e) => e.id !== deleteTarget.id && e.status !== 'inactive')
+      .sort((a, b) => a.full_name.localeCompare(b.full_name))
+      .map((e) => {
+        const locNames = (e.assigned_locations || [])
+          .map((id) => locMap.get(id))
+          .filter(Boolean);
+        return {
+          label: locNames.length > 0 ? `${e.full_name} (${locNames.join(', ')})` : `${e.full_name} (${e.email})`,
+          value: e.id,
+        };
+      });
+
+    return [{ label: 'Do not transfer (unlink bills from officer)', value: 'none' }, ...others];
+  }, [employees, locations, deleteTarget]);
+
+  const handleDelete = (id: string) => {
+    const emp = (employees as EmployeeWithRole[])?.find((e) => e.id === id);
+    if (!emp) return;
+    setDeleteTarget(emp);
+    setReassignTargetId('none');
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
     try {
-      await deleteEmployee.mutateAsync(id);
-      toast.success('Employee deleted');
+      await deleteEmployee.mutateAsync({
+        id: deleteTarget.id,
+        reassignToEmployeeId: reassignTargetId !== 'none' ? reassignTargetId : null,
+      });
+      toast.success(
+        reassignTargetId !== 'none'
+          ? `Employee deleted and linked bills transferred successfully.`
+          : 'Employee deleted successfully.'
+      );
+      setDeleteTarget(null);
+      setReassignTargetId('none');
     } catch (error: any) {
       console.error('Delete error:', error);
       toast.error(`Failed to delete employee: ${error.message || 'Unknown error'}`);
+    }
+  };
+
+  const handleDeactivateInstead = async () => {
+    if (!deleteTarget) return;
+    try {
+      await updateEmployee.mutateAsync({ id: deleteTarget.id, status: 'inactive' });
+      toast.success(`${deleteTarget.full_name} has been deactivated.`);
+      setDeleteTarget(null);
+    } catch (error: any) {
+      toast.error(error?.message || 'Failed to deactivate employee');
     }
   };
 
@@ -867,6 +927,85 @@ export default function EmployeesPage() {
         onSubmit={handleSubmit}
         isLoading={createEmployee.isPending || updateEmployee.isPending}
       />
+
+      {/* Safe Delete / Reassign Bills Dialog */}
+      <Dialog open={!!deleteTarget} onOpenChange={(open) => !open && setDeleteTarget(null)}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-destructive">
+              <Trash2 className="h-5 w-5" />
+              Delete Employee
+            </DialogTitle>
+            <DialogDescription>
+              Are you sure you want to delete <strong>{deleteTarget?.full_name}</strong> ({deleteTarget?.email})?
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2">
+            {deleteTargetBillCount > 0 ? (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+                  <div className="text-xs space-y-1">
+                    <p className="font-bold text-foreground">
+                      This employee has {deleteTargetBillCount} linked harvest bill{deleteTargetBillCount === 1 ? '' : 's'}.
+                    </p>
+                    <p className="text-muted-foreground">
+                      To delete cleanly without losing bill history (especially when removing a duplicate officer), transfer their bills to the main employee record below.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-bold">Transfer Bills To (Recommended)</Label>
+                  <SearchableSelect
+                    options={reassignEmployeeOptions}
+                    value={reassignTargetId}
+                    onValueChange={(v) => setReassignTargetId(v || 'none')}
+                    placeholder="Select employee to transfer bills to..."
+                  />
+                </div>
+              </div>
+            ) : (
+              <p className="text-sm text-muted-foreground">
+                No harvest bills are linked to this employee. Deleting will permanently remove this employee record.
+              </p>
+            )}
+          </div>
+
+          <DialogFooter className="flex-col sm:flex-row gap-2">
+            <Button type="button" variant="ghost" onClick={() => setDeleteTarget(null)}>
+              Cancel
+            </Button>
+            {deleteTarget?.status === 'active' && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={handleDeactivateInstead}
+                disabled={updateEmployee.isPending}
+              >
+                <UserX className="h-4 w-4 mr-1.5" />
+                Deactivate Instead
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={handleConfirmDelete}
+              disabled={deleteEmployee.isPending}
+            >
+              {deleteEmployee.isPending ? (
+                <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
+              ) : (
+                <Trash2 className="h-4 w-4 mr-1.5" />
+              )}
+              {deleteTargetBillCount > 0 && reassignTargetId !== 'none'
+                ? 'Transfer Bills & Delete'
+                : 'Delete Employee'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Read-only Duplicate Field Officers Inspector Dialog */}
       <Dialog open={duplicateInspectorOpen} onOpenChange={setDuplicateInspectorOpen}>

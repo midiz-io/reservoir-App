@@ -12,6 +12,7 @@ import { useEmployees } from '@/hooks/useEmployees';
 import { useReservoirs } from '@/hooks/useReservoirs';
 import { useLocations } from '@/hooks/useLocations';
 import { useGoogleSheetSyncConfig, useSyncCollectionBillsToSheet } from '@/hooks/useGoogleSheetSync';
+import { normalizeGoogleSheetOpenUrl } from '@/lib/googleSheetSync';
 import { GoogleSheetSyncDialog } from '@/components/reports/GoogleSheetSyncDialog';
 
 type ReportType = 'daily' | 'weekly' | 'monthly' | 'yearly';
@@ -372,7 +373,7 @@ export default function HarvestDetailsReportPage() {
             });
             toast.success(`Synced ${res.rowCount} collection bills to Google Sheet!`);
             if (res.sheetUrl) {
-                window.open(res.sheetUrl, '_blank', 'noopener,noreferrer');
+                window.open(normalizeGoogleSheetOpenUrl(res.sheetUrl), '_blank', 'noopener,noreferrer');
             } else {
                 toast.info('Add your Google Sheet URL in Sync Settings to auto-open it in a new tab.');
                 setIsSyncDialogOpen(true);

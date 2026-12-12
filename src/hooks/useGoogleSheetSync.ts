@@ -3,6 +3,7 @@ import { supabase } from '@/integrations/supabase/client';
 import {
   fetchSheetSyncConfig,
   GoogleSheetSyncConfig,
+  normalizeGoogleSheetOpenUrl,
   postBillsToGoogleSheet,
   setCachedSheetSyncConfig,
 } from '@/lib/googleSheetSync';
@@ -29,7 +30,7 @@ export function useSaveGoogleSheetSyncConfig() {
     ) => {
       const payload = {
         config_key: 'collection_bills',
-        sheet_url: config.sheet_url.trim(),
+        sheet_url: normalizeGoogleSheetOpenUrl(config.sheet_url),
         apps_script_url: config.apps_script_url.trim(),
         auto_sync_enabled: config.auto_sync_enabled,
         last_synced_at: config.last_synced_at ?? null,
@@ -75,13 +76,20 @@ export function useSyncCollectionBillsToSheet() {
         throw new Error('Google Apps Script Web App URL is not configured.');
       }
 
+      if (!bills || bills.length === 0) {
+        throw new Error('No approved collection bills found to sync.');
+      }
+
       const result = await postBillsToGoogleSheet(
         config.apps_script_url,
         bills,
         sheetTitle || 'Collection Bills'
       );
 
-      const finalSheetUrl = config.sheet_url?.trim() || result.sheetUrl || '';
+      // Prefer the exact tab URL (#gid=...) returned by Apps Script so we never open an empty Sheet1 tab
+      const finalSheetUrl = normalizeGoogleSheetOpenUrl(
+        result.sheetUrl || config.sheet_url?.trim() || ''
+      );
       const syncedAt = new Date().toISOString();
 
       const updated: GoogleSheetSyncConfig = {

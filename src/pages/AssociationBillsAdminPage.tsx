@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import { BillViewDialog } from '@/components/bills/BillViewDialog';
 import { TagNumberInput } from '@/components/bills/TagNumberInput';
 import { useGoogleSheetSyncConfig, useSyncCollectionBillsToSheet } from '@/hooks/useGoogleSheetSync';
+import { normalizeGoogleSheetOpenUrl } from '@/lib/googleSheetSync';
 import { GoogleSheetSyncDialog } from '@/components/reports/GoogleSheetSyncDialog';
 
 type BillStatus = 'pending' | 'approved' | 'rejected';
@@ -385,7 +386,7 @@ export default function AssociationBillsAdminPage() {
       });
       toast.success(`Synced ${res.rowCount} collection bills to Google Sheet!`);
       if (res.sheetUrl) {
-        window.open(res.sheetUrl, '_blank', 'noopener,noreferrer');
+        window.open(normalizeGoogleSheetOpenUrl(res.sheetUrl), '_blank', 'noopener,noreferrer');
       } else {
         setIsSyncDialogOpen(true);
       }
