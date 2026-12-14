@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -24,6 +24,7 @@ import {
   Download,
   Printer,
   ArrowUpDown,
+  Shield,
 } from 'lucide-react';
 import {
   BarChart,
@@ -40,6 +41,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useReservoirs } from '@/hooks/useReservoirs';
 import { useLocations } from '@/hooks/useLocations';
 import { useAssociationBills } from '@/hooks/useAssociationBills';
+import { useEffectiveEmployeeScope } from '@/hooks/useModuleAccessRestrictions';
 import {
   useReservoirPLStockings,
   useCreateReservoirPLStocking,
@@ -76,6 +78,12 @@ export default function ReservoirBreakdownPage() {
   const { data: locations } = useLocations();
   const { data: bills, isLoading: billsLoading } = useAssociationBills();
   const { data: stockings, isLoading: stockingsLoading } = useReservoirPLStockings();
+  const {
+    isReservoirBreakdownRestricted,
+    assignedLocationIds,
+    assignedReservoirIds,
+    isLoading: scopeLoading,
+  } = useEffectiveEmployeeScope();
 
   const createStocking = useCreateReservoirPLStocking();
   const updateStocking = useUpdateReservoirPLStocking();
@@ -101,15 +109,43 @@ export default function ReservoirBreakdownPage() {
   // History modal state
   const [historyReservoirId, setHistoryReservoirId] = useState<string | null>(null);
 
+  const scopedLocations = useMemo(() => {
+    if (!isReservoirBreakdownRestricted) return locations || [];
+    return (locations || []).filter((l) => assignedLocationIds.includes(l.id));
+  }, [locations, isReservoirBreakdownRestricted, assignedLocationIds]);
+
+  const scopedReservoirs = useMemo(() => {
+    if (!reservoirs) return [];
+    if (!isReservoirBreakdownRestricted) return reservoirs;
+    return reservoirs.filter((r) => {
+      if (r.location_id && assignedLocationIds.includes(r.location_id)) return true;
+      if (assignedReservoirIds.includes(r.id)) return true;
+      return false;
+    });
+  }, [reservoirs, isReservoirBreakdownRestricted, assignedLocationIds, assignedReservoirIds]);
+
+  // Keep location filter locked to officer's single assigned center when restricted
+  useEffect(() => {
+    if (!isReservoirBreakdownRestricted) return;
+    if (scopedLocations.length === 1) {
+      if (locationFilter !== scopedLocations[0].id) {
+        setLocationFilter(scopedLocations[0].id);
+      }
+    } else if (
+      locationFilter !== 'all' &&
+      !scopedLocations.some((l) => l.id === locationFilter)
+    ) {
+      setLocationFilter('all');
+    }
+  }, [isReservoirBreakdownRestricted, scopedLocations, locationFilter]);
+
   const approvedBills = useMemo(
     () => (bills || []).filter((b: any) => b.status === 'approved'),
     [bills]
   );
 
   const breakdownRows = useMemo<ReservoirBreakdownRow[]>(() => {
-    if (!reservoirs) return [];
-
-    return reservoirs.map((res) => {
+    return scopedReservoirs.map((res) => {
       const resStockings = (stockings || []).filter((s) => s.reservoir_id === res.id);
       const resBills = approvedBills.filter((b: any) => b.reservoir_id === res.id);
 
@@ -169,7 +205,7 @@ export default function ReservoirBreakdownPage() {
         lastCollectionDate,
       };
     });
-  }, [reservoirs, stockings, approvedBills]);
+  }, [scopedReservoirs, stockings, approvedBills]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -226,11 +262,11 @@ export default function ReservoirBreakdownPage() {
   }, [filteredRows]);
 
   const reservoirOptions = useMemo(() => {
-    return (reservoirs || []).map((r) => ({
+    return scopedReservoirs.map((r) => ({
       label: r.locations?.name ? `${r.name} (${r.locations.name})` : r.name,
       value: r.id,
     }));
-  }, [reservoirs]);
+  }, [scopedReservoirs]);
 
   const historyReservoir = useMemo(
     () => breakdownRows.find((r) => r.id === historyReservoirId) || null,
@@ -352,7 +388,7 @@ export default function ReservoirBreakdownPage() {
     URL.revokeObjectURL(url);
   };
 
-  if (reservoirsLoading || billsLoading || stockingsLoading) {
+  if (reservoirsLoading || billsLoading || stockingsLoading || scopeLoading) {
     return (
       <div className="flex items-center justify-center py-16">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
@@ -371,6 +407,14 @@ export default function ReservoirBreakdownPage() {
           <p className="text-muted-foreground">
             Track PL Stocked, Harvested Scampi Quantity (kg), and Outstanding Scampi Quantity (kg) (100 PL = 1 kg)
           </p>
+          {isReservoirBreakdownRestricted && (
+            <div className="mt-2">
+              <Badge variant="outline" className="bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 gap-1.5">
+                <Shield className="h-3 w-3" />
+                Restricted to your assigned center{scopedLocations.length === 1 ? `: ${scopedLocations[0].name}` : 's'}
+              </Badge>
+            </div>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" onClick={handleExportCSV}>
@@ -493,8 +537,12 @@ export default function ReservoirBreakdownPage() {
                 <SelectValue placeholder="All Locations" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All Locations / Centers</SelectItem>
-                {locations?.map((loc) => (
+                {(!isReservoirBreakdownRestricted || scopedLocations.length > 1) && (
+                  <SelectItem value="all">
+                    {isReservoirBreakdownRestricted ? 'All My Assigned Centers' : 'All Locations / Centers'}
+                  </SelectItem>
+                )}
+                {scopedLocations.map((loc) => (
                   <SelectItem key={loc.id} value={loc.id}>
                     {loc.name}
                   </SelectItem>

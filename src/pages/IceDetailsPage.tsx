@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -23,10 +23,12 @@ import {
   Download,
   Printer,
   Truck,
+  Shield,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
 import { useLocations } from '@/hooks/useLocations';
+import { useEffectiveEmployeeScope } from '@/hooks/useModuleAccessRestrictions';
 import {
   useIceDetails,
   useCreateIceDetail,
@@ -60,6 +62,11 @@ export default function IceDetailsPage() {
 
   const { data: iceRecords, isLoading } = useIceDetails();
   const { data: locations } = useLocations();
+  const {
+    isIceDetailsRestricted,
+    allowedIceSheets,
+    isLoading: scopeLoading,
+  } = useEffectiveEmployeeScope();
   const createIce = useCreateIceDetail();
   const updateIce = useUpdateIceDetail();
   const deleteIce = useDeleteIceDetail();
@@ -94,26 +101,40 @@ export default function IceDetailsPage() {
   const [quickPayAmount, setQuickPayAmount] = useState('');
   const [quickPayDate, setQuickPayDate] = useState(new Date().toISOString().split('T')[0]);
 
+  // Enforce officer's allowed sheet when Ice Details restriction is active
+  useEffect(() => {
+    if (!isIceDetailsRestricted) return;
+    if (allowedIceSheets.length === 1 && activeSheet !== allowedIceSheets[0]) {
+      setActiveSheet(allowedIceSheets[0]);
+      setDriverFilter('all');
+    }
+  }, [isIceDetailsRestricted, allowedIceSheets, activeSheet]);
+
+  const scopedIceRecords = useMemo(() => {
+    if (!iceRecords) return [];
+    if (!isIceDetailsRestricted) return iceRecords;
+    return iceRecords.filter((rec) => allowedIceSheets.includes(extractIceSheetName(rec)));
+  }, [iceRecords, isIceDetailsRestricted, allowedIceSheets]);
+
   // Count records per sheet for tab badges
   const sheetCounts = useMemo(() => {
     const counts = { Nimantha: 0, Tharaka: 0, all: 0 };
-    (iceRecords || []).forEach((rec) => {
+    scopedIceRecords.forEach((rec) => {
       const s = extractIceSheetName(rec);
       counts[s] += 1;
       counts.all += 1;
     });
     return counts;
-  }, [iceRecords]);
+  }, [scopedIceRecords]);
 
   // Compute chronological running balance INDEPENDENTLY per sheet (Nimantha / Tharaka)
   const ledgerRows = useMemo(() => {
-    if (!iceRecords) return [];
     const runningBySheet: Record<IceSheetName, number> = {
       Nimantha: 0,
       Tharaka: 0,
     };
 
-    return iceRecords.map((rec) => {
+    return scopedIceRecords.map((rec) => {
       const sheet = extractIceSheetName(rec);
       const boxCount = Number(rec.boxes) || 0;
       const cubeCount = Number(rec.ice_cubes) || 0;
@@ -133,7 +154,7 @@ export default function IceDetailsPage() {
         runningBalance: runningBySheet[sheet],
       };
     });
-  }, [iceRecords]);
+  }, [scopedIceRecords]);
 
   const sheetScopedRows = useMemo(() => {
     if (activeSheet === 'all') return ledgerRows;
@@ -203,7 +224,13 @@ export default function IceDetailsPage() {
 
   const openAddDialog = () => {
     setEditingEntry(null);
-    setSheetName(activeSheet === 'Tharaka' ? 'Tharaka' : 'Nimantha');
+    const defaultSheet: IceSheetName =
+      isIceDetailsRestricted && allowedIceSheets.length === 1
+        ? allowedIceSheets[0]
+        : activeSheet === 'Tharaka'
+          ? 'Tharaka'
+          : 'Nimantha';
+    setSheetName(defaultSheet);
     setEntryDate(new Date().toISOString().split('T')[0]);
     setBoxes('');
     setIceCubes('');
@@ -356,7 +383,7 @@ export default function IceDetailsPage() {
 
   const liveExtraPreview = (Number(iceCubes) || 0) - (Number(boxes) || 0);
 
-  if (isLoading) {
+  if (isLoading || scopeLoading) {
     return (
       <div className="flex items-center justify-center py-16">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
@@ -401,31 +428,45 @@ export default function IceDetailsPage() {
           }}
         >
           <TabsList className="h-11 p-1 bg-muted/60">
-            <TabsTrigger value="Nimantha" className="px-4 font-bold gap-2">
-              Nimantha Sheet
-              <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
-                {sheetCounts.Nimantha}
-              </Badge>
-            </TabsTrigger>
-            <TabsTrigger value="Tharaka" className="px-4 font-bold gap-2">
-              Tharaka Sheet
-              <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
-                {sheetCounts.Tharaka}
-              </Badge>
-            </TabsTrigger>
-            <TabsTrigger value="all" className="px-4 font-semibold gap-2">
-              All Sheets
-              <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
-                {sheetCounts.all}
-              </Badge>
-            </TabsTrigger>
+            {(!isIceDetailsRestricted || allowedIceSheets.includes('Nimantha')) && (
+              <TabsTrigger value="Nimantha" className="px-4 font-bold gap-2">
+                Nimantha Sheet
+                <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                  {sheetCounts.Nimantha}
+                </Badge>
+              </TabsTrigger>
+            )}
+            {(!isIceDetailsRestricted || allowedIceSheets.includes('Tharaka')) && (
+              <TabsTrigger value="Tharaka" className="px-4 font-bold gap-2">
+                Tharaka Sheet
+                <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                  {sheetCounts.Tharaka}
+                </Badge>
+              </TabsTrigger>
+            )}
+            {(!isIceDetailsRestricted || allowedIceSheets.length > 1) && (
+              <TabsTrigger value="all" className="px-4 font-semibold gap-2">
+                All Sheets
+                <Badge variant="secondary" className="text-[10px] px-1.5 py-0">
+                  {sheetCounts.all}
+                </Badge>
+              </TabsTrigger>
+            )}
           </TabsList>
         </Tabs>
-        <p className="text-xs text-muted-foreground">
-          {activeSheet === 'all'
-            ? 'Showing combined records from both Nimantha & Tharaka sheets.'
-            : `Viewing ${activeSheet}'s dedicated ice sheet with independent running balance.`}
-        </p>
+        <div className="flex items-center gap-2 flex-wrap">
+          {isIceDetailsRestricted && allowedIceSheets.length === 1 && (
+            <Badge variant="outline" className="bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 gap-1">
+              <Shield className="h-3 w-3" />
+              Restricted to {allowedIceSheets[0]} Sheet
+            </Badge>
+          )}
+          <p className="text-xs text-muted-foreground">
+            {activeSheet === 'all'
+              ? 'Showing combined records from both Nimantha & Tharaka sheets.'
+              : `Viewing ${activeSheet}'s dedicated ice sheet with independent running balance.`}
+          </p>
+        </div>
       </div>
 
       {/* Summary Cards */}
@@ -706,12 +747,16 @@ export default function IceDetailsPage() {
           <form onSubmit={handleSave} className="space-y-4">
             <div className="space-y-2">
               <Label>Ice Sheet *</Label>
-              <Select value={sheetName} onValueChange={(v) => setSheetName(v as IceSheetName)}>
+              <Select
+                value={sheetName}
+                onValueChange={(v) => setSheetName(v as IceSheetName)}
+                disabled={isIceDetailsRestricted && allowedIceSheets.length === 1}
+              >
                 <SelectTrigger className="font-semibold">
                   <SelectValue placeholder="Select Sheet" />
                 </SelectTrigger>
                 <SelectContent>
-                  {ICE_SHEET_NAMES.map((name) => (
+                  {(isIceDetailsRestricted ? allowedIceSheets : ICE_SHEET_NAMES).map((name) => (
                     <SelectItem key={name} value={name}>
                       {name} Sheet
                     </SelectItem>

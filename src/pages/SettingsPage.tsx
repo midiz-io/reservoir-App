@@ -16,6 +16,10 @@ import {
   Receipt,
   Loader2,
   Users,
+  Lock,
+  ThermometerSnowflake,
+  Hash,
+  Layers,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useEmployees } from '@/hooks/useEmployees';
@@ -26,10 +30,19 @@ import {
   useFieldOfficerBillAccessConfig,
   useUpdateFieldOfficerBillAccessConfig,
 } from '@/hooks/useFieldOfficerBillAccess';
+import {
+  DEFAULT_MODULE_ACCESS_RESTRICTIONS,
+  isOfficerAllowedIceDetails,
+  ModuleAccessRestrictionsConfig,
+  useModuleAccessRestrictionsConfig,
+  useUpdateModuleAccessRestrictionsConfig,
+} from '@/hooks/useModuleAccessRestrictions';
 
 export default function SettingsPage() {
   const { data: billAccessConfig } = useFieldOfficerBillAccessConfig();
   const updateBillAccess = useUpdateFieldOfficerBillAccessConfig();
+  const { data: moduleRestrictions } = useModuleAccessRestrictionsConfig();
+  const updateModuleRestrictions = useUpdateModuleAccessRestrictionsConfig();
   const { data: employees } = useEmployees();
 
   const [accessForm, setAccessForm] = useState<FieldOfficerBillAccessConfig>(
@@ -39,12 +52,26 @@ export default function SettingsPage() {
     DEFAULT_FIELD_OFFICER_BILL_ACCESS.allowedOfficerNames.join(', ')
   );
 
+  const [restrictionForm, setRestrictionForm] = useState<ModuleAccessRestrictionsConfig>(
+    DEFAULT_MODULE_ACCESS_RESTRICTIONS
+  );
+  const [iceKeywordsText, setIceKeywordsText] = useState(
+    DEFAULT_MODULE_ACCESS_RESTRICTIONS.iceDetailsAllowedOfficers.join(', ')
+  );
+
   useEffect(() => {
     if (billAccessConfig) {
       setAccessForm(billAccessConfig);
       setOfficerKeywordsText((billAccessConfig.allowedOfficerNames || []).join(', '));
     }
   }, [billAccessConfig]);
+
+  useEffect(() => {
+    if (moduleRestrictions) {
+      setRestrictionForm(moduleRestrictions);
+      setIceKeywordsText((moduleRestrictions.iceDetailsAllowedOfficers || []).join(', '));
+    }
+  }, [moduleRestrictions]);
 
   const fieldOfficers = useMemo(() => {
     return (employees || [])
@@ -72,6 +99,47 @@ export default function SettingsPage() {
         ...prev,
         allowedEmployeeIds: nextIds,
       }));
+    }
+  };
+
+  const toggleIceOfficerAccess = (empId: string, fullName: string, currentlyAllowed: boolean) => {
+    if (currentlyAllowed) {
+      const lowerName = fullName.toLowerCase();
+      const nextNames = restrictionForm.iceDetailsAllowedOfficers.filter(
+        (kw) => !lowerName.includes(kw.toLowerCase().trim())
+      );
+      const nextIds = restrictionForm.iceDetailsAllowedEmployeeIds.filter((id) => id !== empId);
+      setRestrictionForm((prev) => ({
+        ...prev,
+        iceDetailsAllowedOfficers: nextNames,
+        iceDetailsAllowedEmployeeIds: nextIds,
+      }));
+      setIceKeywordsText(nextNames.join(', '));
+    } else {
+      const nextIds = Array.from(new Set([...restrictionForm.iceDetailsAllowedEmployeeIds, empId]));
+      setRestrictionForm((prev) => ({
+        ...prev,
+        iceDetailsAllowedEmployeeIds: nextIds,
+      }));
+    }
+  };
+
+  const handleSaveRestrictions = async () => {
+    const parsedIceNames = iceKeywordsText
+      .split(/[,;\n]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+
+    const payload: ModuleAccessRestrictionsConfig = {
+      ...restrictionForm,
+      iceDetailsAllowedOfficers: parsedIceNames,
+    };
+
+    try {
+      await updateModuleRestrictions.mutateAsync(payload);
+      toast.success('Center & Module access restrictions saved!');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to save access restrictions');
     }
   };
 
@@ -234,6 +302,171 @@ export default function SettingsPage() {
           </CardContent>
         </Card>
 
+        {/* Center & Module Access Restrictions (Enable / Disable per module) */}
+        <Card className="border-amber-500/30 shadow-sm">
+          <CardHeader>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <CardTitle className="flex items-center gap-2 text-lg">
+                <Lock className="h-5 w-5 text-amber-600" />
+                Center &amp; Module Access Restrictions
+              </CardTitle>
+              <Badge variant="outline" className="border-amber-500/40 text-amber-700 bg-amber-500/10">
+                Field Officer Scope Controls
+              </Badge>
+            </div>
+            <CardDescription>
+              Enable or disable center-level data isolation for Field Officer logins. Admins always see all centers and sheets.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {/* 1. Center Expenses Restriction */}
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <Label className="font-semibold flex items-center gap-1.5">
+                  <Receipt className="h-4 w-4 text-primary" />
+                  Restrict Center Expenses to Assigned Center Only
+                </Label>
+                <p className="text-sm text-muted-foreground">
+                  When ON, each officer (e.g. Amal) sees only their own assigned center&apos;s expense sheets &amp; receipts.
+                </p>
+              </div>
+              <Switch
+                checked={restrictionForm.restrictCenterExpensesToOwnCenter}
+                onCheckedChange={(checked) =>
+                  setRestrictionForm((prev) => ({ ...prev, restrictCenterExpensesToOwnCenter: checked }))
+                }
+              />
+            </div>
+
+            <Separator />
+
+            {/* 2. Tag Tracking Restriction */}
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <Label className="font-semibold flex items-center gap-1.5">
+                  <Hash className="h-4 w-4 text-primary" />
+                  Restrict Tag Tracking to Assigned Center / Officer Only
+                </Label>
+                <p className="text-sm text-muted-foreground">
+                  When ON, officers only see sent tag ranges &amp; individual tags for their own center, reservoirs, or themselves.
+                </p>
+              </div>
+              <Switch
+                checked={restrictionForm.restrictTagTrackingToOwnCenter}
+                onCheckedChange={(checked) =>
+                  setRestrictionForm((prev) => ({ ...prev, restrictTagTrackingToOwnCenter: checked }))
+                }
+              />
+            </div>
+
+            <Separator />
+
+            {/* 3. Reservoir Breakdown Restriction */}
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <Label className="font-semibold flex items-center gap-1.5">
+                  <Layers className="h-4 w-4 text-primary" />
+                  Restrict Reservoir Breakdown to Assigned Center Only
+                </Label>
+                <p className="text-sm text-muted-foreground">
+                  When ON, officers only see PL Stocked, Harvested &amp; Outstanding Scampi for reservoirs in their assigned center.
+                </p>
+              </div>
+              <Switch
+                checked={restrictionForm.restrictReservoirBreakdownToOwnCenter}
+                onCheckedChange={(checked) =>
+                  setRestrictionForm((prev) => ({ ...prev, restrictReservoirBreakdownToOwnCenter: checked }))
+                }
+              />
+            </div>
+
+            <Separator />
+
+            {/* 4. Ice Details Restriction */}
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <Label className="font-semibold flex items-center gap-1.5">
+                  <ThermometerSnowflake className="h-4 w-4 text-sky-600" />
+                  Restrict Ice Details Access (Nimantha &amp; Tharaka Only)
+                </Label>
+                <p className="text-sm text-muted-foreground">
+                  When ON, Ice Details is hidden from other officers (e.g. Amal), and Nimantha / Tharaka each see only their own sheet.
+                </p>
+              </div>
+              <Switch
+                checked={restrictionForm.restrictIceDetailsAccess}
+                onCheckedChange={(checked) =>
+                  setRestrictionForm((prev) => ({ ...prev, restrictIceDetailsAccess: checked }))
+                }
+              />
+            </div>
+
+            {restrictionForm.restrictIceDetailsAccess && (
+              <div className="rounded-xl border bg-muted/20 p-3.5 space-y-3">
+                <div className="space-y-1.5">
+                  <Label htmlFor="ice-keywords" className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
+                    Officers Allowed to View Ice Details (comma separated)
+                  </Label>
+                  <Input
+                    id="ice-keywords"
+                    value={iceKeywordsText}
+                    onChange={(e) => {
+                      setIceKeywordsText(e.target.value);
+                      setRestrictionForm((prev) => ({
+                        ...prev,
+                        iceDetailsAllowedOfficers: e.target.value
+                          .split(/[,;\n]+/)
+                          .map((s) => s.trim().toLowerCase())
+                          .filter(Boolean),
+                      }));
+                    }}
+                    placeholder="nimantha, tharaka"
+                  />
+                </div>
+
+                {fieldOfficers.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-44 overflow-y-auto">
+                    {fieldOfficers.map((emp) => {
+                      const allowed = isOfficerAllowedIceDetails(restrictionForm, emp, emp.email);
+                      return (
+                        <label
+                          key={emp.id}
+                          className="flex items-center gap-2.5 p-2 rounded-md bg-background border cursor-pointer hover:border-primary/40"
+                        >
+                          <Checkbox
+                            checked={allowed}
+                            onCheckedChange={() => toggleIceOfficerAccess(emp.id, emp.full_name, allowed)}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="text-sm font-medium truncate">{emp.full_name}</p>
+                            <p className="text-[11px] text-muted-foreground truncate">{emp.email}</p>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="pt-2">
+              <Button
+                type="button"
+                onClick={handleSaveRestrictions}
+                disabled={updateModuleRestrictions.isPending}
+                className="gradient-water"
+              >
+                {updateModuleRestrictions.isPending ? (
+                  <Loader2 className="h-4 w-4 mr-2 animate-spin" />
+                ) : (
+                  <Save className="h-4 w-4 mr-2" />
+                )}
+                Save Access Restrictions
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
         {/* Geofencing Settings */}
         <Card>
           <CardHeader>
@@ -385,9 +618,15 @@ export default function SettingsPage() {
         </Card>
 
         {/* Save Button */}
-        <Button onClick={handleSaveBillAccess} className="gradient-water">
+        <Button
+          onClick={async () => {
+            await handleSaveBillAccess();
+            await handleSaveRestrictions();
+          }}
+          className="gradient-water"
+        >
           <Save className="h-4 w-4 mr-2" />
-          Save Settings
+          Save All Settings
         </Button>
       </div>
     </div>

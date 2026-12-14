@@ -27,6 +27,7 @@ import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
 import { useEmployees } from '@/hooks/useEmployees';
 import { useLocations } from '@/hooks/useLocations';
+import { useEffectiveEmployeeScope } from '@/hooks/useModuleAccessRestrictions';
 import {
   EXPENSE_BILL_CATEGORIES,
   ExpenseBillCategory,
@@ -36,6 +37,7 @@ import {
 } from '@/hooks/useExpenseBills';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { CameraCapture } from '@/components/ui/camera-capture';
+import { compressAndUploadBillImage, isValidImageUrl } from '@/lib/imageUpload';
 import { cn } from '@/lib/utils';
 
 const CATEGORY_META: Record<
@@ -80,72 +82,16 @@ const CATEGORY_META: Record<
   },
 };
 
-const compressAndUploadBlob = (fileOrBlob: Blob): Promise<string> => {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.readAsDataURL(fileOrBlob);
-    reader.onload = (event) => {
-      const img = new Image();
-      img.src = event.target?.result as string;
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const MAX_DIM = 1200;
-        let width = img.width;
-        let height = img.height;
-
-        if (width > height) {
-          if (width > MAX_DIM) {
-            height *= MAX_DIM / width;
-            width = MAX_DIM;
-          }
-        } else if (height > MAX_DIM) {
-          width *= MAX_DIM / height;
-          height = MAX_DIM;
-        }
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx?.drawImage(img, 0, 0, width, height);
-
-        canvas.toBlob(
-          async (blob) => {
-            if (!blob) {
-              reject(new Error('Failed to compress image'));
-              return;
-            }
-            try {
-              const formData = new FormData();
-              formData.append('file', blob, 'expense_bill.jpg');
-              const res = await fetch('https://img.geekhirusha.com/upload.php', {
-                method: 'POST',
-                body: formData,
-              });
-              const text = await res.text();
-              try {
-                const json = JSON.parse(text);
-                resolve(json.url || json.fileUrl || text);
-              } catch {
-                resolve(text);
-              }
-            } catch (err) {
-              reject(err);
-            }
-          },
-          'image/jpeg',
-          0.75
-        );
-      };
-      img.onerror = (err) => reject(err);
-    };
-    reader.onerror = (err) => reject(err);
-  });
-};
-
 export function ExpenseBillEntrySection() {
   const { user, userRole } = useAuth();
   const { data: employees, isLoading: employeesLoading } = useEmployees();
   const { data: locations, isLoading: locationsLoading } = useLocations();
   const { data: expenseBills, isLoading: billsLoading } = useExpenseBills();
+  const {
+    isCenterExpensesRestricted,
+    assignedLocationIds,
+    currentEmployee,
+  } = useEffectiveEmployeeScope();
   const createExpenseBill = useCreateExpenseBill();
   const deleteExpenseBill = useDeleteExpenseBill();
 
@@ -184,17 +130,27 @@ export function ExpenseBillEntrySection() {
   }, [employees, user, userRole, fieldOfficerId, locationId]);
 
   const locationOptions = useMemo(() => {
-    return [...(locations || [])]
+    const base = isCenterExpensesRestricted
+      ? (locations || []).filter((l) => assignedLocationIds.includes(l.id))
+      : locations || [];
+    return [...base]
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((l) => ({ label: l.name, value: l.id }));
-  }, [locations]);
+  }, [locations, isCenterExpensesRestricted, assignedLocationIds]);
 
   const officerOptions = useMemo(() => {
     const locMap = new Map<string, string>();
     (locations || []).forEach((l) => locMap.set(l.id, l.name));
 
-    return (employees || [])
-      .filter((e) => e.status !== 'inactive' && e.role !== 'packing_staff')
+    const base = (employees || []).filter((e) => {
+      if (e.status === 'inactive' || e.role === 'packing_staff') return false;
+      if (isCenterExpensesRestricted && currentEmployee?.id) {
+        return e.id === currentEmployee.id;
+      }
+      return true;
+    });
+
+    return base
       .sort((a, b) => a.full_name.localeCompare(b.full_name))
       .map((e) => {
         const locNames = (e.assigned_locations || [])
@@ -205,7 +161,7 @@ export function ExpenseBillEntrySection() {
           value: e.id,
         };
       });
-  }, [employees, locations]);
+  }, [employees, locations, isCenterExpensesRestricted, currentEmployee]);
 
   const handleOfficerChange = (nextOfficerId: string) => {
     setFieldOfficerId(nextOfficerId);
@@ -223,7 +179,7 @@ export function ExpenseBillEntrySection() {
     }
     setIsUploadingPhoto(true);
     try {
-      const uploaded = await compressAndUploadBlob(blob);
+      const uploaded = await compressAndUploadBillImage(blob, 'expense_bill.jpg');
       setPhotoUrl(uploaded);
       toast.success('Expense bill photo uploaded!');
     } catch (err) {
@@ -301,17 +257,26 @@ export function ExpenseBillEntrySection() {
     }
   };
 
+  const scopedExpenseBills = useMemo(() => {
+    if (!isCenterExpensesRestricted) return expenseBills || [];
+    return (expenseBills || []).filter((b) => {
+      if (b.location_id && assignedLocationIds.includes(b.location_id)) return true;
+      if (currentEmployee?.id && b.field_officer_employee_id === currentEmployee.id) return true;
+      return false;
+    });
+  }, [expenseBills, isCenterExpensesRestricted, assignedLocationIds, currentEmployee]);
+
   const todayStr = new Date().toISOString().split('T')[0];
 
   const todaySummary = useMemo(() => {
-    const todayRows = (expenseBills || []).filter((b) => b.entry_date === todayStr);
+    const todayRows = scopedExpenseBills.filter((b) => b.entry_date === todayStr);
     const total = todayRows.reduce((s, r) => s + (Number(r.amount) || 0), 0);
     return { count: todayRows.length, total };
-  }, [expenseBills, todayStr]);
+  }, [scopedExpenseBills, todayStr]);
 
   const filteredHistory = useMemo(() => {
     const q = historySearch.trim().toLowerCase();
-    return (expenseBills || []).filter((b) => {
+    return scopedExpenseBills.filter((b) => {
       if (historyDate && b.entry_date !== historyDate) return false;
       if (q) {
         const matchCat = (b.category || '').toLowerCase().includes(q);
@@ -323,7 +288,7 @@ export function ExpenseBillEntrySection() {
       }
       return true;
     });
-  }, [expenseBills, historySearch, historyDate]);
+  }, [scopedExpenseBills, historySearch, historyDate]);
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -675,12 +640,12 @@ export function ExpenseBillEntrySection() {
                       className="flex items-start justify-between gap-2.5 rounded-xl border bg-card/60 p-3 shadow-sm"
                     >
                       <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                        {bill.photo_url ? (
+                        {isValidImageUrl(bill.photo_url) ? (
                           <a
                             href={bill.photo_url}
                             target="_blank"
                             rel="noreferrer"
-                            className="h-12 w-12 rounded-lg overflow-hidden border shrink-0 block"
+                            className="h-12 w-12 rounded-lg overflow-hidden border shrink-0 block bg-muted/30"
                             title="View bill photo"
                           >
                             <img

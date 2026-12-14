@@ -35,7 +35,9 @@ import HarvestDailyCostPage from "./pages/HarvestDailyCostPage";
 import PackingBillsPage from "./pages/PackingBillsPage";
 import AssociationRegistrationPage from "./pages/AssociationRegistrationPage";
 import CenterExpensesPage from "./pages/CenterExpensesPage";
+import DirectPaymentsPage from "./pages/DirectPaymentsPage";
 import { useCanAccessBillEntry } from "@/hooks/useFieldOfficerBillAccess";
+import { useEffectiveEmployeeScope } from "@/hooks/useModuleAccessRestrictions";
 import { supabase } from "@/integrations/supabase/client";
 import '@fontsource/outfit/300.css';
 import '@fontsource/outfit/400.css';
@@ -164,6 +166,35 @@ function BillEntryProtectedRoute({ children }: { children: React.ReactNode }) {
 
   return (
     <ProtectedRoute allowedRoles={['fisheries_association', 'super_admin', 'employee']}>
+      {children}
+    </ProtectedRoute>
+  );
+}
+
+function IceDetailsProtectedRoute({ children }: { children: React.ReactNode }) {
+  const { isAuthenticated, isLoading: authLoading, userRole } = useAuth();
+  const { canAccessIceDetails, isLoading: scopeLoading } = useEffectiveEmployeeScope();
+
+  if (authLoading || scopeLoading || (isAuthenticated && !userRole)) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace />;
+  }
+
+  if (!canAccessIceDetails) {
+    if (userRole === 'fisheries_association') return <Navigate to="/association/bills/new" replace />;
+    if (userRole === 'packing_staff') return <Navigate to="/packing/bills" replace />;
+    return <Navigate to="/dashboard" replace />;
+  }
+
+  return (
+    <ProtectedRoute allowedRoles={['super_admin', 'employee']}>
       {children}
     </ProtectedRoute>
   );
@@ -327,9 +358,9 @@ function AppRoutes() {
       <Route
         path="/ice-details"
         element={
-          <ProtectedRoute allowedRoles={['super_admin', 'employee']}>
+          <IceDetailsProtectedRoute>
             <IceDetailsPage />
-          </ProtectedRoute>
+          </IceDetailsProtectedRoute>
         }
       />
       <Route
@@ -409,6 +440,14 @@ function AppRoutes() {
         element={
           <ProtectedRoute allowedRoles={['super_admin', 'employee']}>
             <CenterExpensesPage />
+          </ProtectedRoute>
+        }
+      />
+      <Route
+        path="/direct-payments"
+        element={
+          <ProtectedRoute adminOnly allowedRoles={['super_admin']}>
+            <DirectPaymentsPage />
           </ProtectedRoute>
         }
       />

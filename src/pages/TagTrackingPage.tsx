@@ -23,6 +23,7 @@ import {
   Edit,
   Eye,
   Filter,
+  Shield,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
@@ -30,6 +31,7 @@ import { useReservoirs } from '@/hooks/useReservoirs';
 import { useLocations } from '@/hooks/useLocations';
 import { useEmployees } from '@/hooks/useEmployees';
 import { useAssociationBills } from '@/hooks/useAssociationBills';
+import { useEffectiveEmployeeScope } from '@/hooks/useModuleAccessRestrictions';
 import {
   useTagDispatches,
   useCreateTagDispatch,
@@ -53,6 +55,13 @@ export default function TagTrackingPage() {
   const { data: reservoirs } = useReservoirs();
   const { data: locations } = useLocations();
   const { data: employees } = useEmployees();
+  const {
+    isTagTrackingRestricted,
+    assignedLocationIds,
+    assignedReservoirIds,
+    currentEmployee,
+    isLoading: scopeLoading,
+  } = useEffectiveEmployeeScope();
 
   const createDispatch = useCreateTagDispatch();
   const updateDispatch = useUpdateTagDispatch();
@@ -83,14 +92,34 @@ export default function TagTrackingPage() {
     return parseTagRangeStrings(startTagInput, endTagInput);
   }, [startTagInput, endTagInput]);
 
+  const allowedReservoirIdSet = useMemo(() => {
+    const set = new Set<string>(assignedReservoirIds);
+    (reservoirs || []).forEach((r) => {
+      if (r.location_id && assignedLocationIds.includes(r.location_id)) {
+        set.add(r.id);
+      }
+    });
+    return set;
+  }, [reservoirs, assignedLocationIds, assignedReservoirIds]);
+
+  const scopedDispatches = useMemo(() => {
+    if (!dispatches) return [];
+    if (!isTagTrackingRestricted) return dispatches;
+    return dispatches.filter((d) => {
+      if (d.location_id && assignedLocationIds.includes(d.location_id)) return true;
+      if (d.reservoir_id && allowedReservoirIdSet.has(d.reservoir_id)) return true;
+      if (currentEmployee?.id && d.field_officer_employee_id === currentEmployee.id) return true;
+      return false;
+    });
+  }, [dispatches, isTagTrackingRestricted, assignedLocationIds, allowedReservoirIdSet, currentEmployee]);
+
   const allDispatchedTags = useMemo(
-    () => buildDispatchedTagsList(dispatches, bills),
-    [dispatches, bills]
+    () => buildDispatchedTagsList(scopedDispatches, bills),
+    [scopedDispatches, bills]
   );
 
   const batchSummaries = useMemo(() => {
-    if (!dispatches) return [];
-    return dispatches.map((d) => {
+    return scopedDispatches.map((d) => {
       const tagsForBatch = allDispatchedTags.filter((t) => t.dispatchId === d.id);
       const totalCount = d.end_number - d.start_number + 1;
       const arrivedCount = tagsForBatch.filter((t) => t.arrived).length;
@@ -115,7 +144,7 @@ export default function TagTrackingPage() {
         latestReceivedDate,
       };
     });
-  }, [dispatches, allDispatchedTags]);
+  }, [scopedDispatches, allDispatchedTags]);
 
   const filteredTags = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -152,11 +181,14 @@ export default function TagTrackingPage() {
   const locationOptions = useMemo(() => {
     const map = new Map<string, string>();
     (locations || []).forEach((l) => {
-      if (l?.id && l?.name) map.set(l.id, l.name);
+      if (!l?.id || !l?.name) return;
+      if (isTagTrackingRestricted && !assignedLocationIds.includes(l.id)) return;
+      map.set(l.id, l.name);
     });
     // Also ensure any location referenced on reservoirs is included
     (reservoirs || []).forEach((r) => {
       if (r.location_id && r.locations?.name && !map.has(r.location_id)) {
+        if (isTagTrackingRestricted && !assignedLocationIds.includes(r.location_id)) return;
         map.set(r.location_id, r.locations.name);
       }
     });
@@ -164,11 +196,18 @@ export default function TagTrackingPage() {
       .map(([id, name]) => ({ label: name, value: id }))
       .sort((a, b) => a.label.localeCompare(b.label));
 
+    if (isTagTrackingRestricted && sorted.length > 0) {
+      return sorted;
+    }
     return [{ label: 'All / Unassigned', value: 'none' }, ...sorted];
-  }, [locations, reservoirs]);
+  }, [locations, reservoirs, isTagTrackingRestricted, assignedLocationIds]);
 
   const reservoirOptions = useMemo(() => {
-    const list = [...(reservoirs || [])].sort((a, b) => {
+    const base = isTagTrackingRestricted
+      ? (reservoirs || []).filter((r) => allowedReservoirIdSet.has(r.id))
+      : reservoirs || [];
+
+    const list = [...base].sort((a, b) => {
       // Prioritize reservoirs belonging to selected location if chosen
       if (locationId && locationId !== 'none') {
         const aMatch = a.location_id === locationId ? 0 : 1;
@@ -185,15 +224,19 @@ export default function TagTrackingPage() {
         value: r.id,
       })),
     ];
-  }, [reservoirs, locationId]);
+  }, [reservoirs, locationId, isTagTrackingRestricted, allowedReservoirIdSet]);
 
   const officerOptions = useMemo(() => {
     const locMap = new Map<string, string>();
     (locations || []).forEach((l) => locMap.set(l.id, l.name));
 
-    const activeList = (employees || []).filter(
-      (e) => e.status !== 'inactive' && e.role !== 'packing_staff'
-    );
+    const activeList = (employees || []).filter((e) => {
+      if (e.status === 'inactive' || e.role === 'packing_staff') return false;
+      if (isTagTrackingRestricted && currentEmployee?.id) {
+        return e.id === currentEmployee.id;
+      }
+      return true;
+    });
 
     const nameCounts = new Map<string, number>();
     activeList.forEach((e) => {
@@ -211,24 +254,27 @@ export default function TagTrackingPage() {
       return (a.full_name || '').localeCompare(b.full_name || '');
     });
 
-    return [
-      { label: 'All / Unassigned', value: 'none' },
-      ...sorted.map((e) => {
-        const k = (e.full_name || '').trim().toLowerCase();
-        const isDup = (nameCounts.get(k) || 0) > 1;
-        const locNames = (e.assigned_locations || [])
-          .map((id) => locMap.get(id))
-          .filter(Boolean);
-        let label = e.full_name;
-        if (locNames.length > 0) {
-          label = `${e.full_name} (${locNames.join(', ')})`;
-        } else if (isDup && e.email) {
-          label = `${e.full_name} (${e.email})`;
-        }
-        return { label, value: e.id };
-      }),
-    ];
-  }, [employees, locations, locationId]);
+    const mapped = sorted.map((e) => {
+      const k = (e.full_name || '').trim().toLowerCase();
+      const isDup = (nameCounts.get(k) || 0) > 1;
+      const locNames = (e.assigned_locations || [])
+        .map((id) => locMap.get(id))
+        .filter(Boolean);
+      let label = e.full_name;
+      if (locNames.length > 0) {
+        label = `${e.full_name} (${locNames.join(', ')})`;
+      } else if (isDup && e.email) {
+        label = `${e.full_name} (${e.email})`;
+      }
+      return { label, value: e.id };
+    });
+
+    if (isTagTrackingRestricted && mapped.length > 0) {
+      return mapped;
+    }
+
+    return [{ label: 'All / Unassigned', value: 'none' }, ...mapped];
+  }, [employees, locations, locationId, isTagTrackingRestricted, currentEmployee]);
 
   const openAddDialog = () => {
     setEditingDispatch(null);
@@ -236,8 +282,8 @@ export default function TagTrackingPage() {
     setEndTagInput('');
     setSentDate(new Date().toISOString().split('T')[0]);
     setReservoirId('none');
-    setLocationId('none');
-    setOfficerId('none');
+    setLocationId(isTagTrackingRestricted && assignedLocationIds.length > 0 ? assignedLocationIds[0] : 'none');
+    setOfficerId(isTagTrackingRestricted && currentEmployee?.id ? currentEmployee.id : 'none');
     setNotes('');
     setIsDialogOpen(true);
   };
@@ -310,7 +356,7 @@ export default function TagTrackingPage() {
     }
   };
 
-  if (dispatchesLoading || billsLoading) {
+  if (dispatchesLoading || billsLoading || scopeLoading) {
     return (
       <div className="flex items-center justify-center py-16">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
@@ -328,6 +374,14 @@ export default function TagTrackingPage() {
           <p className="text-muted-foreground">
             Record sent tag number ranges and sent dates, and automatically verify arrived tags from bills.
           </p>
+          {isTagTrackingRestricted && (
+            <div className="mt-2">
+              <Badge variant="outline" className="bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 gap-1.5">
+                <Shield className="h-3 w-3" />
+                Restricted to your assigned center &amp; tags
+              </Badge>
+            </div>
+          )}
         </div>
         {canManage && (
           <Button onClick={openAddDialog} className="gradient-water">

@@ -26,11 +26,13 @@ import {
   Hash,
   Layers,
   ThermometerSnowflake,
+  Banknote,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useState, useEffect } from 'react';
 import { Sheet, SheetContent, SheetTrigger } from '@/components/ui/sheet';
 import { useCanAccessBillEntry } from '@/hooks/useFieldOfficerBillAccess';
+import { useEffectiveEmployeeScope } from '@/hooks/useModuleAccessRestrictions';
 
 const navItems = [
   { to: '/dashboard', icon: LayoutDashboard, label: 'Dashboard', roles: ['super_admin', 'employee'] },
@@ -40,6 +42,7 @@ const navItems = [
   { to: '/tags', icon: Hash, label: 'Tag Tracking', roles: ['super_admin', 'employee'] },
   { to: '/ice-details', icon: ThermometerSnowflake, label: 'Ice Details', roles: ['super_admin', 'employee'] },
   { to: '/center/expenses', icon: Receipt, label: 'Center Expenses', roles: ['super_admin', 'employee'] },
+  { to: '/direct-payments', icon: Banknote, label: 'Direct Payments', roles: ['super_admin'] },
   { to: '/admin/association-registration', icon: ClipboardList, label: 'Association Registration', roles: ['super_admin'] },
   { to: '/reservoirs', icon: Droplets, label: 'Reservoirs', roles: ['super_admin'], end: true },
   { to: '/reservoirs/breakdown', icon: Layers, label: 'Reservoir Breakdown', roles: ['super_admin', 'employee'] },
@@ -58,11 +61,15 @@ const navItems = [
 export function Sidebar() {
   const { user, userRole, signOut, hasRole } = useAuth();
   const { canAccessBillEntry } = useCanAccessBillEntry();
+  const { canAccessIceDetails } = useEffectiveEmployeeScope();
   const [isCollapsed, setIsCollapsed] = useState(false);
 
   const filteredNavItems = navItems.filter(item => {
     if (item.to === '/association/bills/new') {
       return canAccessBillEntry;
+    }
+    if (item.to === '/ice-details') {
+      return canAccessIceDetails;
     }
     return item.roles.some(role => hasRole(role as any));
   });
@@ -145,6 +152,7 @@ export function Sidebar() {
 export function MobileHeader() {
   const { user, userRole, signOut, hasRole } = useAuth();
   const { canAccessBillEntry } = useCanAccessBillEntry();
+  const { canAccessIceDetails } = useEffectiveEmployeeScope();
   const [open, setOpen] = useState(false);
   const location = useLocation();
 
@@ -156,6 +164,9 @@ export function MobileHeader() {
   const filteredNavItems = navItems.filter(item => {
     if (item.to === '/association/bills/new') {
       return canAccessBillEntry;
+    }
+    if (item.to === '/ice-details') {
+      return canAccessIceDetails;
     }
     return item.roles.some(role => hasRole(role as any));
   });

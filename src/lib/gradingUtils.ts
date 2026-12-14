@@ -45,27 +45,91 @@ export function isLegacyDuplicateGrading(description: string | null | undefined)
 }
 
 /**
- * Maps legacy or differently-cased grading names to their canonical master name.
+ * Strips a trailing unit suffix in parentheses (e.g. "250 Up (kg)", "250 Up (1)", "600g up EXP (1kg)")
+ * that PricesItemsPage appends when a unit is filled in.
+ */
+function stripTrailingUnitParen(text: string): string {
+  return text.replace(/\s*\([^)]*\)\s*$/, '').trim();
+}
+
+/**
+ * Maps legacy, unit-suffixed, or differently-cased grading names to their canonical master name.
  */
 export function normalizeGradingName(description: string | null | undefined): string {
   const raw = (description || '').trim();
   if (!raw) return '';
-  const lower = raw.toLowerCase().replace(/\s+/g, ' ');
 
-  // Map verbose FWP duplicates to clean standard names
-  if (/^fwp\b/i.test(raw)) {
-    if (lower.includes('250') && lower.includes('up')) return '250 Up';
-    if (lower.includes('250') && lower.includes('below')) return '250 Below';
-    if (lower.includes('grade b') || lower.includes('reject')) return 'Grade B';
-  }
+  const stripped = stripTrailingUnitParen(raw) || raw;
+  const lower = stripped.toLowerCase().replace(/\s+/g, ' ').trim();
+  const compact = lower.replace(/\s+/g, '');
 
-  // Exact match against master list (case-insensitive)
+  // 1. Exact match against master list (case-insensitive, after stripping trailing unit parens)
   const masterMatch = MASTER_GRADING_OPTIONS.find(
     (opt) => opt.toLowerCase() === lower
   );
   if (masterMatch) return masterMatch;
 
-  return raw;
+  // 2. EXP gradings (handle spacing/casing variants like "250 g up exp", "100g>", "100 g >")
+  if (lower.includes('exp')) {
+    const numMatch = lower.match(/\b(600|500|400|330|250|200|150|100)\s*g?\b/);
+    if (numMatch) {
+      return `${numMatch[1]}g up EXP`;
+    }
+  }
+  if (compact === '100g>' || compact === '100>' || lower === '100g >' || lower === '100 g >') {
+    return '100g >';
+  }
+
+  // 3. Map verbose FWP duplicates and common shorthand variants to clean standard names
+  if (
+    /^fwp\b/i.test(stripped) ||
+    /^250\s*g?\s*(up|\+|above)$/i.test(lower) ||
+    compact === '250up' ||
+    compact === '250gup'
+  ) {
+    if (lower.includes('250') && (lower.includes('up') || lower.includes('above') || lower.includes('+'))) {
+      return '250 Up';
+    }
+    if (lower.includes('250') && (lower.includes('below') || lower.includes('under') || lower.includes('down'))) {
+      return '250 Below';
+    }
+    if (lower.includes('grade b') || lower.includes('b grade') || lower.includes('reject')) {
+      return 'Grade B';
+    }
+  }
+
+  if (
+    /^250\s*g?\s*(below|under|down)$/i.test(lower) ||
+    /^(below|under)\s*250\s*g?$/i.test(lower) ||
+    compact === '250below' ||
+    compact === '250gbelow'
+  ) {
+    return '250 Below';
+  }
+
+  if (
+    lower === 'grade b' ||
+    lower === 'grade-b' ||
+    lower === 'b grade' ||
+    lower === 'reject' ||
+    lower === 'grade b / reject'
+  ) {
+    return 'Grade B';
+  }
+
+  if (lower === 'gal isso' || lower === 'gal-isso' || compact === 'galisso') {
+    return 'Gal Isso';
+  }
+
+  if (
+    lower === 'live freshwater prawn' ||
+    lower === 'live fw prawn' ||
+    lower === 'live fwp'
+  ) {
+    return 'Live Freshwater Prawn';
+  }
+
+  return stripped;
 }
 
 /**
@@ -106,8 +170,8 @@ export function buildCleanGradingOptions(
 
 /**
  * Finds the best matching price_catalog item for a selected grading,
- * transparently matching legacy FWP catalog records (e.g. "FWP 250g Up (1)" -> "250 Up")
- * so auto-pricing continues to work seamlessly even before catalog rows are renamed in DB.
+ * strictly prioritizing reservoir-specific prices before falling back to general prices,
+ * and transparently matching unit-suffixed ("250 Up (kg)") or legacy ("FWP 250g Up (1)") records.
  */
 export function findCatalogPriceItem<
   T extends { item_description?: string | null; reservoir_id?: string | null; unit_price: number }
@@ -117,36 +181,50 @@ export function findCatalogPriceItem<
   reservoirId?: string | null
 ): T | null {
   if (!catalog || !selectedDescription) return null;
+  const targetRaw = selectedDescription.trim().toLowerCase();
   const targetNorm = normalizeGradingName(selectedDescription).toLowerCase();
   if (!targetNorm) return null;
 
-  const matchingItems = catalog.filter((ci) => {
-    const ciNorm = normalizeGradingName(ci.item_description).toLowerCase();
+  const isNameMatch = (ci: T) => {
     const ciRaw = (ci.item_description || '').trim().toLowerCase();
-    const nameMatches = ciNorm === targetNorm || ciRaw === targetNorm;
-    const reservoirMatches = !ci.reservoir_id || ci.reservoir_id === reservoirId;
-    return nameMatches && reservoirMatches;
-  });
+    const ciStripped = stripTrailingUnitParen(ci.item_description || '').toLowerCase();
+    const ciNorm = normalizeGradingName(ci.item_description).toLowerCase();
+    return (
+      ciNorm === targetNorm ||
+      ciRaw === targetNorm ||
+      ciRaw === targetRaw ||
+      ciStripped === targetNorm ||
+      ciStripped === targetRaw
+    );
+  };
 
-  if (matchingItems.length === 0) return null;
+  // 1. Strictly check reservoir-specific catalog entries FIRST when a reservoir is selected
+  if (reservoirId) {
+    const reservoirMatches = catalog.filter(
+      (ci) => ci.reservoir_id === reservoirId && isNameMatch(ci)
+    );
+    if (reservoirMatches.length > 0) {
+      const exactRes = reservoirMatches.find(
+        (ci) =>
+          (ci.item_description || '').trim().toLowerCase() === targetNorm ||
+          stripTrailingUnitParen(ci.item_description || '').toLowerCase() === targetNorm
+      );
+      return exactRes || reservoirMatches[0];
+    }
+  }
 
-  // Prefer reservoir-specific exact match > reservoir-specific normalized match > general exact > general normalized
-  const exactRes = matchingItems.find(
-    (ci) =>
-      ci.reservoir_id === reservoirId &&
-      (ci.item_description || '').trim().toLowerCase() === targetNorm
+  // 2. Fall back to General (All Reservoirs) catalog entries
+  const generalMatches = catalog.filter(
+    (ci) => !ci.reservoir_id && isNameMatch(ci)
   );
-  if (exactRes) return exactRes;
+  if (generalMatches.length > 0) {
+    const exactGen = generalMatches.find(
+      (ci) =>
+        (ci.item_description || '').trim().toLowerCase() === targetNorm ||
+        stripTrailingUnitParen(ci.item_description || '').toLowerCase() === targetNorm
+    );
+    return exactGen || generalMatches[0];
+  }
 
-  const normRes = matchingItems.find((ci) => ci.reservoir_id === reservoirId);
-  if (normRes) return normRes;
-
-  const exactGen = matchingItems.find(
-    (ci) =>
-      !ci.reservoir_id &&
-      (ci.item_description || '').trim().toLowerCase() === targetNorm
-  );
-  if (exactGen) return exactGen;
-
-  return matchingItems[0];
+  return null;
 }

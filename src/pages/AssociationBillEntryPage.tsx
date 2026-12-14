@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from 'react';
+import { useMemo, useState, useEffect, useRef } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -23,6 +23,7 @@ import { usePriceCatalog } from '@/hooks/usePriceCatalog';
 import { useLocations } from '@/hooks/useLocations';
 import { useCanAccessBillEntry } from '@/hooks/useFieldOfficerBillAccess';
 import { buildCleanGradingOptions, findCatalogPriceItem, normalizeGradingName } from '@/lib/gradingUtils';
+import { compressAndUploadBillImage } from '@/lib/imageUpload';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger, DialogFooter } from '@/components/ui/dialog';
 
 type LineItem = {
@@ -36,69 +37,6 @@ function toNumber(value: string): number {
   const v = Number(value);
   return Number.isFinite(v) ? v : 0;
 }
-
-const compressAndUploadImage = (file: File): Promise<string> => {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.readAsDataURL(file);
-    reader.onload = (event) => {
-      const img = new Image();
-      img.src = event.target?.result as string;
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const MAX_WIDTH = 1200;
-        const MAX_HEIGHT = 1200;
-        let width = img.width;
-        let height = img.height;
-
-        if (width > height) {
-          if (width > MAX_WIDTH) {
-            height *= MAX_WIDTH / width;
-            width = MAX_WIDTH;
-          }
-        } else {
-          if (height > MAX_HEIGHT) {
-            width *= MAX_HEIGHT / height;
-            height = MAX_HEIGHT;
-          }
-        }
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx?.drawImage(img, 0, 0, width, height);
-        
-        canvas.toBlob(async (blob) => {
-          if (!blob) {
-             reject(new Error('Canvas to Blob failed'));
-             return;
-          }
-          
-          try {
-             const formData = new FormData();
-             formData.append('file', blob, 'bill_photo.jpg');
-             const res = await fetch('https://img.geekhirusha.com/upload.php', {
-               method: 'POST',
-               body: formData
-             });
-             const text = await res.text();
-             try {
-                const json = JSON.parse(text);
-                resolve(json.url || text);
-             } catch(e) {
-                resolve(text);
-             }
-          } catch(e) {
-             reject(e);
-          }
-        }, 'image/jpeg', 0.7);
-      };
-      img.onerror = (error) => reject(error);
-    };
-    reader.onerror = (error) => reject(error);
-  });
-};
-
-
 
 export default function AssociationBillEntryPage() {
   const { user, userRole } = useAuth();
@@ -384,9 +322,68 @@ export default function AssociationBillEntryPage() {
     return catalog.filter(ci => !ci.reservoir_id || ci.reservoir_id === reservoirId);
   }, [catalog, reservoirId]);
 
+  const reservoirCustomPriceCount = useMemo(() => {
+    if (!catalog || !reservoirId) return 0;
+    return catalog.filter((ci) => ci.reservoir_id === reservoirId).length;
+  }, [catalog, reservoirId]);
+
   const allItemOptions = useMemo(() => {
     return buildCleanGradingOptions(filteredCatalog);
   }, [filteredCatalog]);
+
+  // Precompute default unit price per grading option for the currently selected reservoir
+  const optionPriceMap = useMemo(() => {
+    const map = new Map<string, number>();
+    if (!catalog) return map;
+    allItemOptions.forEach((opt) => {
+      const match = findCatalogPriceItem(catalog, opt, reservoirId);
+      if (match && Number.isFinite(Number(match.unit_price))) {
+        map.set(opt, Number(match.unit_price));
+      }
+    });
+    return map;
+  }, [catalog, allItemOptions, reservoirId]);
+
+  // Auto-fill reservoir-specific default prices whenever the selected Reservoir changes
+  // or when the price catalog finishes loading asynchronously.
+  const prevReservoirIdRef = useRef<string>(reservoirId);
+  useEffect(() => {
+    const reservoirChanged = prevReservoirIdRef.current !== reservoirId;
+    prevReservoirIdRef.current = reservoirId;
+
+    if (isEditing || !catalog) return;
+
+    if (reservoirChanged) {
+      setItems((prev) =>
+        prev.map((it) => {
+          if (!it.description) return it;
+          const matched = findCatalogPriceItem(catalog, it.description, reservoirId);
+          return {
+            ...it,
+            unit_price: matched ? matched.unit_price.toString() : '',
+          };
+        })
+      );
+      return;
+    }
+
+    // Catalog finished loading: backfill any selected grading whose price is still empty or 0
+    setItems((prev) => {
+      let changed = false;
+      const next = prev.map((it) => {
+        if (!it.description) return it;
+        const currentPrice = toNumber(it.unit_price);
+        if (it.unit_price !== '' && currentPrice > 0) return it;
+        const matched = findCatalogPriceItem(catalog, it.description, reservoirId);
+        if (matched && matched.unit_price > 0) {
+          changed = true;
+          return { ...it, unit_price: matched.unit_price.toString() };
+        }
+        return it;
+      });
+      return changed ? next : prev;
+    });
+  }, [reservoirId, catalog, isEditing]);
 
   const canSubmit =
     !!user &&
@@ -409,12 +406,10 @@ export default function AssociationBillEntryPage() {
       if (i !== idx) return it;
       const updated = { ...it, ...patch };
 
-      // If description changed, check if it matches a catalog item (including legacy FWP equivalents) to auto-fill price
+      // If description changed, auto-fill the reservoir-specific (or fallback general) default price
       if (patch.description !== undefined && catalog) {
         const itemToUse = findCatalogPriceItem(catalog, patch.description, reservoirId);
-        if (itemToUse) {
-          updated.unit_price = itemToUse.unit_price.toString();
-        }
+        updated.unit_price = itemToUse ? itemToUse.unit_price.toString() : '';
       }
 
       return updated;
@@ -480,10 +475,10 @@ export default function AssociationBillEntryPage() {
       if (photoFile) {
         toast.info('Compressing and uploading image...');
         try {
-          const uploadedUrl = await compressAndUploadImage(photoFile);
+          const uploadedUrl = await compressAndUploadBillImage(photoFile, 'bill_photo.jpg');
           finalRemarks = finalRemarks ? `${finalRemarks}\nPhoto: ${uploadedUrl}` : `Photo: ${uploadedUrl}`;
         } catch (uploadError) {
-          toast.error('Failed to upload image to external API');
+          toast.error('Failed to upload image');
           return;
         }
       }
@@ -680,6 +675,19 @@ export default function AssociationBillEntryPage() {
                       disabled={!fieldOfficerId || reservoirsLoading}
                       className="bg-background border-2 focus-within:border-primary/50"
                     />
+                    {reservoirId && (
+                      <p className="text-[11px] font-medium">
+                        {reservoirCustomPriceCount > 0 ? (
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            ✓ {reservoirCustomPriceCount} reservoir default price{reservoirCustomPriceCount === 1 ? '' : 's'} loaded (auto-fills below)
+                          </span>
+                        ) : (
+                          <span className="text-muted-foreground">
+                            No custom prices set for this reservoir yet — you can type prices manually or add them in Prices &amp; Items.
+                          </span>
+                        )}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -903,9 +911,21 @@ export default function AssociationBillEntryPage() {
                                       <SelectValue placeholder="Select Grading" />
                                     </SelectTrigger>
                                     <SelectContent>
-                                      {allItemOptions.map(g => (
-                                        <SelectItem key={g} value={g}>{g}</SelectItem>
-                                      ))}
+                                      {allItemOptions.map(g => {
+                                        const defPrice = optionPriceMap.get(g);
+                                        return (
+                                          <SelectItem key={g} value={g}>
+                                            <div className="flex items-center justify-between gap-3 w-full">
+                                              <span>{g}</span>
+                                              {defPrice !== undefined && (
+                                                <span className="text-xs font-mono text-emerald-600 dark:text-emerald-400">
+                                                  Rs. {defPrice.toLocaleString()}
+                                                </span>
+                                              )}
+                                            </div>
+                                          </SelectItem>
+                                        );
+                                      })}
                                     </SelectContent>
                                   </Select>
                                 </div>
@@ -990,9 +1010,14 @@ export default function AssociationBillEntryPage() {
                                   <SelectValue placeholder="Select Grading" />
                                 </SelectTrigger>
                                 <SelectContent>
-                                  {allItemOptions.map(g => (
-                                    <SelectItem key={g} value={g}>{g}</SelectItem>
-                                  ))}
+                                  {allItemOptions.map(g => {
+                                    const defPrice = optionPriceMap.get(g);
+                                    return (
+                                      <SelectItem key={g} value={g}>
+                                        {defPrice !== undefined ? `${g} — Rs. ${defPrice.toLocaleString()}` : g}
+                                      </SelectItem>
+                                    );
+                                  })}
                                 </SelectContent>
                               </Select>
                             </div>

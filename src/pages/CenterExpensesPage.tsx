@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -24,6 +24,7 @@ import {
   Eye,
   Receipt,
   Sparkles,
+  Shield,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
@@ -36,12 +37,14 @@ import {
   DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
 import { exportToCSV, exportToPDF, captureAsImage } from '@/lib/exportUtils';
+import { compressAndUploadBillImage, isValidImageUrl } from '@/lib/imageUpload';
 import { useAuth } from '@/context/AuthContext';
 import { useLocations } from '@/hooks/useLocations';
 import { useReservoirs } from '@/hooks/useReservoirs';
 import { useEmployees } from '@/hooks/useEmployees';
 import { useAssociationBills } from '@/hooks/useAssociationBills';
 import { useExpenseBills, ExpenseBillRecord } from '@/hooks/useExpenseBills';
+import { useEffectiveEmployeeScope } from '@/hooks/useModuleAccessRestrictions';
 import {
   useCenterExpenses,
   useCreateCenterExpense,
@@ -116,6 +119,11 @@ export default function CenterExpensesPage() {
   const { data: associationBills, isLoading: billsLoading } = useAssociationBills();
   const { data: expenseBills, isLoading: expBillsLoading } = useExpenseBills();
   const { data: dbRecords, isLoading: expensesLoading } = useCenterExpenses();
+  const {
+    isCenterExpensesRestricted,
+    assignedLocationIds,
+    isLoading: scopeLoading,
+  } = useEffectiveEmployeeScope();
 
   const createExpense = useCreateCenterExpense();
   const updateExpense = useUpdateCenterExpense();
@@ -156,8 +164,29 @@ export default function CenterExpensesPage() {
   const [isUploading, setIsUploading] = useState<Record<string, boolean>>({});
 
   const sortedLocations = useMemo(() => {
-    return [...(locations || [])].sort((a, b) => a.name.localeCompare(b.name));
-  }, [locations]);
+    const base = isCenterExpensesRestricted
+      ? (locations || []).filter((l) => assignedLocationIds.includes(l.id))
+      : locations || [];
+    return [...base].sort((a, b) => a.name.localeCompare(b.name));
+  }, [locations, isCenterExpensesRestricted, assignedLocationIds]);
+
+  // Keep selected center synced with officer's allowed centers when restricted
+  useEffect(() => {
+    if (!isCenterExpensesRestricted) return;
+    if (assignedLocationIds.length === 1) {
+      if (selectedCenterFilter !== assignedLocationIds[0]) {
+        setSelectedCenterFilter(assignedLocationIds[0]);
+      }
+    } else if (
+      assignedLocationIds.length > 1 &&
+      selectedCenterFilter !== 'all' &&
+      !assignedLocationIds.includes(selectedCenterFilter)
+    ) {
+      setSelectedCenterFilter('all');
+    } else if (assignedLocationIds.length === 0 && selectedCenterFilter !== 'all') {
+      setSelectedCenterFilter('all');
+    }
+  }, [isCenterExpensesRestricted, assignedLocationIds, selectedCenterFilter]);
 
   const locationNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -401,12 +430,16 @@ export default function CenterExpensesPage() {
       });
     });
 
-    return rows.sort((a, b) => {
+    const finalRows = isCenterExpensesRestricted
+      ? rows.filter((r) => Boolean(r.location_id && assignedLocationIds.includes(r.location_id)))
+      : rows;
+
+    return finalRows.sort((a, b) => {
       const dateCmp = b.entry_date.localeCompare(a.entry_date);
       if (dateCmp !== 0) return dateCmp;
       return a.location_name.localeCompare(b.location_name);
     });
-  }, [dbRecords, harvestByDateCenter, expenseBillsByDateCenter, locationNameMap]);
+  }, [dbRecords, harvestByDateCenter, expenseBillsByDateCenter, locationNameMap, isCenterExpensesRestricted, assignedLocationIds]);
 
   const filteredRecords = useMemo(() => {
     return mergedRows.filter((rec) => {
@@ -508,12 +541,15 @@ export default function CenterExpensesPage() {
 
   const handleOpenNewEntry = () => {
     setEditingRecordId(null);
+    const defaultLoc =
+      selectedCenterFilter !== 'all' && selectedCenterFilter !== 'unassigned'
+        ? selectedCenterFilter
+        : isCenterExpensesRestricted && assignedLocationIds.length > 0
+          ? assignedLocationIds[0]
+          : 'none';
     setFormData({
       entry_date: new Date().toISOString().split('T')[0],
-      location_id:
-        selectedCenterFilter !== 'all' && selectedCenterFilter !== 'unassigned'
-          ? selectedCenterFilter
-          : 'none',
+      location_id: defaultLoc,
       balance: 0,
       transfer1: 0,
       transfer2: 0,
@@ -594,24 +630,7 @@ export default function CenterExpensesPage() {
 
     setIsUploading((prev) => ({ ...prev, [id]: true }));
     try {
-      const fd = new FormData();
-      fd.append('file', blob, 'receipt.jpg');
-
-      const response = await fetch('https://img.geekhirusha.com/upload.php', {
-        method: 'POST',
-        body: fd,
-      });
-
-      const text = await response.text();
-      let uploadedUrl = text;
-      try {
-        const json = JSON.parse(text);
-        if (json.url) uploadedUrl = json.url;
-        else if (json.fileUrl) uploadedUrl = json.fileUrl;
-      } catch {
-        // plain text
-      }
-
+      const uploadedUrl = await compressAndUploadBillImage(blob, 'receipt.jpg');
       setReceipts((prev) => prev.map((r) => (r.id === id ? { ...r, fileUrl: uploadedUrl } : r)));
       toast.success('Image uploaded successfully');
     } catch (err) {
@@ -658,6 +677,10 @@ export default function CenterExpensesPage() {
   const handleSave = async () => {
     try {
       const locId = formData.location_id && formData.location_id !== 'none' ? formData.location_id : null;
+      if (isCenterExpensesRestricted && (!locId || !assignedLocationIds.includes(locId))) {
+        toast.error('Please select one of your assigned centers.');
+        return;
+      }
       const locName = locId ? locationNameMap.get(locId) || null : null;
 
       const payload = {
@@ -722,7 +745,7 @@ export default function CenterExpensesPage() {
       ? 'Center_Expenses_All'
       : `Center_Expenses_${selectedCenterLabel.replace(/[^a-zA-Z0-9]+/g, '_')}`;
 
-  if (expensesLoading || billsLoading || expBillsLoading) {
+  if (expensesLoading || billsLoading || expBillsLoading || scopeLoading) {
     return (
       <div className="flex items-center justify-center py-16">
         <Loader2 className="h-8 w-8 animate-spin text-primary" />
@@ -740,6 +763,19 @@ export default function CenterExpensesPage() {
           <p className="text-muted-foreground mt-1">
             Auto-syncs daily Harvest Bill totals (KG &amp; Value) and Expense Bills (Ice, Commission, Fuel...) center-by-center.
           </p>
+          {isCenterExpensesRestricted && (
+            <div className="mt-2 flex items-center gap-2 flex-wrap">
+              <Badge variant="outline" className="bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30 gap-1.5">
+                <Shield className="h-3 w-3" />
+                Showing only your assigned center{sortedLocations.length === 1 ? `: ${sortedLocations[0].name}` : 's'}
+              </Badge>
+              {sortedLocations.length === 0 && (
+                <span className="text-xs text-destructive font-medium">
+                  No center assigned to your profile yet. Please ask Admin to assign your center.
+                </span>
+              )}
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-3 shrink-0">
           <DropdownMenu>
@@ -823,13 +859,17 @@ export default function CenterExpensesPage() {
                   <SelectValue placeholder="All Centers" />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">All Centers ({centerCounts.all || 0})</SelectItem>
+                  {(!isCenterExpensesRestricted || sortedLocations.length > 1) && (
+                    <SelectItem value="all">
+                      {isCenterExpensesRestricted ? 'All My Assigned Centers' : 'All Centers'} ({centerCounts.all || 0})
+                    </SelectItem>
+                  )}
                   {sortedLocations.map((loc) => (
                     <SelectItem key={loc.id} value={loc.id}>
                       {loc.name} ({centerCounts[loc.id] || 0})
                     </SelectItem>
                   ))}
-                  {(centerCounts.unassigned || 0) > 0 && (
+                  {!isCenterExpensesRestricted && (centerCounts.unassigned || 0) > 0 && (
                     <SelectItem value="unassigned">
                       General / Unassigned ({centerCounts.unassigned})
                     </SelectItem>
@@ -854,7 +894,7 @@ export default function CenterExpensesPage() {
           </div>
 
           {/* Quick Center Sheet Switcher Pills */}
-          {sortedLocations.length > 0 && (
+          {sortedLocations.length > 0 && (!isCenterExpensesRestricted || sortedLocations.length > 1) && (
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-border/40">
               <span className="text-xs font-semibold text-muted-foreground mr-1">Center Sheets:</span>
               <Button
@@ -864,7 +904,7 @@ export default function CenterExpensesPage() {
                 className="h-7 text-xs rounded-full"
                 onClick={() => setSelectedCenterFilter('all')}
               >
-                All Centers
+                {isCenterExpensesRestricted ? 'All My Centers' : 'All Centers'}
               </Button>
               {sortedLocations.map((loc) => (
                 <Button
@@ -1123,7 +1163,7 @@ export default function CenterExpensesPage() {
               (record.receipts || []).map((receipt) => (
                 <Card key={`${record.rowKey}-${receipt.id}`} className="overflow-hidden shadow-sm border-border/50 hover:shadow-md transition-shadow">
                   <div className="aspect-[4/3] bg-muted/30 relative group">
-                    {receipt.fileUrl ? (
+                    {isValidImageUrl(receipt.fileUrl) ? (
                       <a href={receipt.fileUrl} target="_blank" rel="noreferrer" className="block w-full h-full">
                         <img
                           src={receipt.fileUrl}
@@ -1271,7 +1311,7 @@ export default function CenterExpensesPage() {
                                 {Number(eb.amount).toLocaleString()}
                               </TableCell>
                               <TableCell className="text-center">
-                                {eb.photo_url ? (
+                                {isValidImageUrl(eb.photo_url) ? (
                                   <a
                                     href={eb.photo_url}
                                     target="_blank"
@@ -1321,7 +1361,9 @@ export default function CenterExpensesPage() {
                     <SelectValue placeholder="Select Center" />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="none">General / Unassigned</SelectItem>
+                    {!isCenterExpensesRestricted && (
+                      <SelectItem value="none">General / Unassigned</SelectItem>
+                    )}
                     {sortedLocations.map((loc) => (
                       <SelectItem key={loc.id} value={loc.id}>
                         {loc.name}
