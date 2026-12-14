@@ -7,7 +7,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Badge } from '@/components/ui/badge';
-import { Loader2, Plus, Trash2, MapPin, ShieldCheck, Eye, Printer, Weight, Coins, Activity, Camera, CheckCircle2 } from 'lucide-react';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { Loader2, Plus, Trash2, MapPin, ShieldCheck, Eye, Printer, Weight, Coins, Activity, Camera, CheckCircle2, Receipt, Fish } from 'lucide-react';
+import { ExpenseBillEntrySection } from '@/components/bills/ExpenseBillEntrySection';
 import { toast } from 'sonner';
 import { useAuth } from '@/context/AuthContext';
 import { useEmployees } from '@/hooks/useEmployees';
@@ -110,6 +112,7 @@ export default function AssociationBillEntryPage() {
   const { data: suppliers, isLoading: suppliersLoading } = useSuppliers();
   const { data: catalog } = usePriceCatalog();
 
+  const [activeEntryTab, setActiveEntryTab] = useState<'harvest' | 'expense'>('harvest');
   const [fieldOfficerId, setFieldOfficerId] = useState<string>('');
   const [reservoirId, setReservoirId] = useState<string>('');
 
@@ -617,6 +620,23 @@ export default function AssociationBillEntryPage() {
 
 
 
+      <Tabs value={activeEntryTab} onValueChange={(v) => setActiveEntryTab(v as 'harvest' | 'expense')} className="space-y-6">
+        <TabsList className="h-12 p-1 bg-muted/60 w-full sm:w-auto">
+          <TabsTrigger value="harvest" className="h-10 px-5 font-bold gap-2 flex-1 sm:flex-initial">
+            <Fish className="h-4 w-4" />
+            Harvest Bill Entry
+          </TabsTrigger>
+          <TabsTrigger value="expense" className="h-10 px-5 font-bold gap-2 flex-1 sm:flex-initial">
+            <Receipt className="h-4 w-4" />
+            Expense Bills (Ice / Commission / Fuel)
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="expense" className="mt-0">
+          <ExpenseBillEntrySection />
+        </TabsContent>
+
+        <TabsContent value="harvest" className="mt-0">
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
         <div className="lg:col-span-3">
           <Card>
@@ -1247,6 +1267,8 @@ export default function AssociationBillEntryPage() {
           </Card>
         </div>
       </div>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

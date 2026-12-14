@@ -43,7 +43,7 @@ export default function PackingBillsPage() {
   });
   
   const [gradeB, setGradeB] = useState<Record<string, string>>({
-    'LSB': '', 'SSA': '', 'LSC': '', 'SSH': '', 'LA LSA': ''
+    'LSA': '', 'LSB': '', 'LSC': '', 'SSA': '', 'SSH': ''
   });
   
   const [gciIssc, setGciIssc] = useState<Record<string, string>>({
@@ -120,7 +120,7 @@ export default function PackingBillsPage() {
       '250-330': '', '330-400': '', '400-500': '', '500-600': ''
     });
     setGradeB({
-      'LSB': '', 'SSA': '', 'LSC': '', 'SSH': '', 'LA LSA': ''
+      'LSA': '', 'LSB': '', 'LSC': '', 'SSA': '', 'SSH': ''
     });
     setGciIssc({
       '100 up': '', '100 below': ''
@@ -155,7 +155,7 @@ export default function PackingBillsPage() {
         if (Number(v) > 0) gradingItems.push({ description: `Grade B (${k})`, qty: Number(v), unit_price: 0, line_total: 0 });
       });
       Object.entries(gciIssc).forEach(([k, v]) => {
-        if (Number(v) > 0) gradingItems.push({ description: `GCI ISSC (${k})`, qty: Number(v), unit_price: 0, line_total: 0 });
+        if (Number(v) > 0) gradingItems.push({ description: `GAL ISSO (${k})`, qty: Number(v), unit_price: 0, line_total: 0 });
       });
       if (Number(clawWeight) > 0) gradingItems.push({ description: 'Claw Weight', qty: Number(clawWeight), unit_price: 0, line_total: 0 });
 
@@ -566,7 +566,7 @@ export default function PackingBillsPage() {
 
                     <div className="border rounded-xl shadow-sm bg-card overflow-hidden">
                       <div className="bg-amber-500/10 border-b border-amber-500/20 p-3 text-center">
-                        <h4 className="font-black text-amber-600 dark:text-amber-400 text-sm uppercase tracking-wider">GCI ISSC</h4>
+                        <h4 className="font-black text-amber-600 dark:text-amber-400 text-sm uppercase tracking-wider">GAL ISSO</h4>
                       </div>
                       <div className="p-3">
                         {Object.keys(gciIssc).map((key) => renderGradeInput(key, gciIssc, setGciIssc))}

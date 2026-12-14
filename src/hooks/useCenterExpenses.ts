@@ -25,6 +25,7 @@ export interface CenterExpenseRecord {
   transfer3: number;
   ice_quantity: number;
   ice: number;
+  commission: number;
   fuel: number;
   mileage: number;
   food: number;
@@ -100,11 +101,19 @@ export function useCenterExpenses() {
 
       return (data || []).map((row: any) => ({
         ...row,
+        commission: Number(row.commission) || 0,
         receipts: Array.isArray(row.receipts) ? row.receipts : [],
         location_name: row.locations?.name || row.location_name || null,
       }));
     },
   });
+}
+
+function isMissingCommissionColumnError(error: any): boolean {
+  if (!error) return false;
+  const msg = String(error.message || '').toLowerCase();
+  const code = String(error.code || '');
+  return code === '42703' || code === 'PGRST204' || msg.includes('commission');
 }
 
 export function useCreateCenterExpense() {
@@ -113,11 +122,23 @@ export function useCreateCenterExpense() {
   return useMutation({
     mutationFn: async (entry: CenterExpenseInsert) => {
       const { location_name, ...dbPayload } = entry;
-      const { data, error } = await db
+      let { data, error } = await db
         .from('center_expenses')
         .insert(dbPayload)
         .select('*, locations(name)')
         .single();
+
+      // Fallback cleanly if commission column hasn't been added in Supabase yet
+      if (error && !isMissingTableError(error) && isMissingCommissionColumnError(error)) {
+        const { commission: _omit, ...withoutCommission } = dbPayload;
+        const retry = await db
+          .from('center_expenses')
+          .insert(withoutCommission)
+          .select('*, locations(name)')
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
 
       if (error) {
         if (isMissingTableError(error)) {
@@ -130,6 +151,57 @@ export function useCreateCenterExpense() {
           const current = readLocalExpenses();
           writeLocalExpenses([localItem, ...current]);
           return localItem;
+        }
+        throw error;
+      }
+
+      return data as CenterExpenseRecord;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['center_expenses'] });
+    },
+  });
+}
+
+export function useUpdateCenterExpense() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async ({ id, location_name, ...updates }: Partial<CenterExpenseInsert> & { id: string }) => {
+      let { data, error } = await db
+        .from('center_expenses')
+        .update(updates)
+        .eq('id', id)
+        .select('*, locations(name)')
+        .single();
+
+      if (error && !isMissingTableError(error) && isMissingCommissionColumnError(error)) {
+        const { commission: _omit, ...withoutCommission } = updates;
+        const retry = await db
+          .from('center_expenses')
+          .update(withoutCommission)
+          .eq('id', id)
+          .select('*, locations(name)')
+          .single();
+        data = retry.data;
+        error = retry.error;
+      }
+
+      if (error) {
+        if (isMissingTableError(error)) {
+          const current = readLocalExpenses();
+          const next = current.map((r) =>
+            r.id === id
+              ? {
+                  ...r,
+                  ...updates,
+                  location_name: location_name ?? r.location_name,
+                  locations: location_name ? { name: location_name } : r.locations,
+                }
+              : r
+          );
+          writeLocalExpenses(next);
+          return next.find((r) => r.id === id) as CenterExpenseRecord;
         }
         throw error;
       }

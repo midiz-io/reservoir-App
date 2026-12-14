@@ -3,18 +3,21 @@ export const exportToCSV = (records: any[], filename: string) => {
   
   const headers = [
     'Date', 'Center', 'Balance', 'Transfer 1', 'Transfer 2', 'Transfer 3',
-    'Ice Quantity', 'Ice (LKR)', 'Fuel (LKR)', 'DAF 1779 (LKR)', 'Food (LKR)', 'Other Ops (LKR)',
-    'KG (LKR)', 'Center (LKR)', 'Other Purchasing (LKR)', 
+    'Ice Quantity', 'Ice (LKR)', 'Commission (LKR)', 'Fuel (LKR)', 'Vehicle / Transport (LKR)', 'Food (LKR)', 'Other Ops (LKR)',
+    'Purchasing KG', 'Purchasing Center (LKR)', 'Other Purchasing (LKR)', 'Harvest Bill Count',
     'Capital (LKR)', 'Spending (LKR)', 'Remainder (LKR)'
   ];
 
   const rows = records.map(r => [
     r.date || r.entry_date,
     `"${(r.locationName || r.location_name || r.locations?.name || 'General').replace(/"/g, '""')}"`,
-    r.balance, r.transfer1, r.transfer2, r.transfer3,
-    r.iceQuantity ?? r.ice_quantity, r.ice, r.fuel, r.mileage, r.food, r.otherOps ?? r.other_ops,
-    r.purchasingKg ?? r.purchasing_kg, r.purchasingCenter ?? r.purchasing_center, r.otherPurchasing ?? r.other_purchasing,
-    r.capital, r.spending, r.remainder
+    r.balance ?? 0, r.transfer1 ?? 0, r.transfer2 ?? 0, r.transfer3 ?? 0,
+    r.iceQuantity ?? r.ice_quantity ?? 0, r.ice ?? 0, r.commission ?? 0, r.fuel ?? 0, r.mileage ?? 0, r.food ?? 0, r.otherOps ?? r.other_ops ?? 0,
+    Number(r.purchasingKg ?? r.purchasing_kg ?? 0).toFixed(2),
+    r.purchasingCenter ?? r.purchasing_center ?? 0,
+    r.otherPurchasing ?? r.other_purchasing ?? 0,
+    r.harvestBillCount ?? 0,
+    r.capital ?? 0, r.spending ?? 0, r.remainder ?? 0
   ]);
 
   const csvContent = [
